@@ -17695,3 +17695,223 @@ run(function()
 		Tooltip = 'Only runs while you are using the Gingerbread Man kit'
 	})
 end)
+
+run(function()
+	-- ============================================================
+	-- HitregAdjuster : CATVAPE port (HIYOKOVAPE build)
+	--   ゲーム側の攻撃クールダウンを自分の hit 数に置き換える
+	-- ============================================================
+	local HitregAdjuster
+	local Hitreg
+
+	local SwordSpeed, SwingSpeed, SwingRestore, SwingStamp
+	local Hold = 0
+	local Gap = 0.3
+	local LastSwing = 0
+	local OldHold = false
+	local Session = nil
+
+	-- ---------- swordtiming 内蔵 (libraries/swordtiming.lua 相当) ----------
+	local SwordTiming = {
+		HighSpacing = 10 / 34,
+		SafeSpacing = 10 / 33,
+		WeaponMargin = 0.03,
+		WeaponSpacing = {[0.21] = 0.229, [0.25] = 0.249, [0.35] = 0.345, [0.4] = 0.341, [0.6] = 0.63}
+	}
+	function SwordTiming.Calculate(speed, fury, high, budget, hitsPer10)
+		speed = speed or 0.3
+		fury = fury or 1
+		budget = budget or 0.2
+		local stock = math.abs(speed - 0.3) < 0.0001
+		local spacing
+		if stock then
+			spacing = high and SwordTiming.HighSpacing or SwordTiming.SafeSpacing
+			if high and type(hitsPer10) == 'number' and hitsPer10 > 0 then
+				spacing = 10 / hitsPer10
+			end
+		else
+			spacing = SwordTiming.WeaponSpacing[speed] or (speed + SwordTiming.WeaponMargin)
+		end
+		spacing = spacing * fury
+		local cooldown = math.max((speed * fury) - ((0.017999999225139618 / 10) + 0.013412), 0)
+		return math.max(spacing, budget), fury, spacing, cooldown, stock
+	end
+
+	-- ---------- rate limit ----------
+	local HitBudget = 0.2
+	task.spawn(function()
+		local ok, lim = pcall(function() return bedwars.Handler:Get('SwordHit') end)
+		if ok and lim and type(lim.GetRateLimit) == 'function' then
+			local ok2, v = pcall(lim.GetRateLimit, lim)
+			if ok2 and type(v) == 'number' and v > 0 then
+				HitBudget = 60 / v
+			end
+		end
+	end)
+
+	-- ---------- fury potion ----------
+	local FuryScale = 1 - (((bedwars.BlackMarketeerBalance and bedwars.BlackMarketeerBalance.FURY_POTION_ATTACK_SPEED_MULTIPLIER) or 1.35) - 1)
+	local function getFury()
+		local char = lplr.Character
+		if not char then return 1 end
+		local util = bedwars.StatusEffectUtil
+		if util and type(util.isActive) == 'function' then
+			local ok, active = pcall(util.isActive, char, 'fury_potion')
+			if ok and active then return FuryScale end
+		end
+		if char:GetAttribute('StatusEffect_fury_potion') then return FuryScale end
+		return 1
+	end
+
+	-- ---------- SyncEvent helpers ----------
+	local function connectSync(name, priority, fn)
+		local events = bedwars.ClientSyncEvents
+		local event = events and events[name]
+		if not event then return nil end
+		local ok, conn = pcall(function()
+			if type(event.setPriority) == 'function' then
+				return event:setPriority(priority):connect(fn)
+			end
+			return event:connect(fn)
+		end)
+		if ok then return conn end
+		return nil
+	end
+	local function destroySync(conn)
+		if not conn then return end
+		pcall(function()
+			if type(conn.Destroy) == 'function' then
+				conn:Destroy()
+			elseif type(conn.Disconnect) == 'function' then
+				conn:Disconnect()
+			end
+		end)
+	end
+
+	-- ---------- gamepad attack key ----------
+	local function getGamepadAttack()
+		local ctrl = bedwars.KeybindLoadController
+		if ctrl and type(ctrl.getKeybinds) == 'function' then
+			local ok, binds = pcall(ctrl.getKeybinds, ctrl)
+			local key = ok and binds and binds.gamepad and binds.gamepad.controlActions and binds.gamepad.controlActions.Attack
+			if typeof(key) == 'EnumItem' then return key end
+		end
+		return Enum.KeyCode.ButtonR2
+	end
+
+	HitregAdjuster = vape.Categories.Combat:CreateModule({
+		Name = 'HitregAdjuster',
+		Function = function(callback)
+			if callback then
+				local current = {}
+				Session = current
+				LastSwing, Gap = 0, 0.3
+
+				-- 150 : クールダウンを書き換える
+				SwingSpeed = connectSync('SwordSwing', 150, function(event)
+					if Session ~= current then return end
+					SwordSpeed = event.attackSpeed
+					local fury = getFury()
+					local base = SwordSpeed / fury
+					local meta = itemMeta(event.swordType)
+					local metaSpeed = meta and meta.sword and meta.sword.attackSpeed
+					if metaSpeed and math.abs(base - metaSpeed) < 0.000001 then
+						base = metaSpeed
+					end
+					local spacing, _, _, cooldown = SwordTiming.Calculate(base, fury, Hitreg.Value >= 35, HitBudget, Hitreg.Value)
+					event.attackSpeed = math.max(spacing, cooldown)
+					Gap = event.attackSpeed
+				end)
+
+				-- 300 : 元の値に戻す（他モジュールと競合しないように）
+				SwingRestore = connectSync('SwordSwing', 300, function(event)
+					if Session ~= current then return end
+					if SwordSpeed then
+						event.attackSpeed = SwordSpeed
+					end
+				end)
+
+				-- 500 : 実際に振れた時刻を記録
+				SwingStamp = connectSync('SwordSwing', 500, function(event)
+					if Session ~= current then return end
+					local cancelled = false
+					if type(event.isCancelled) == 'function' then
+						local ok, res = pcall(event.isCancelled, event)
+						cancelled = ok and res or false
+					end
+					if not cancelled then
+						LastSwing = os.clock()
+					end
+				end)
+
+				-- hold auto swing を切って自前で回す
+				local ctrl = bedwars.SwordController
+				OldHold = false
+				if ctrl and type(ctrl.isHoldAutoSwingDisabled) == 'function' then
+					local ok, res = pcall(ctrl.isHoldAutoSwingDisabled, ctrl)
+					OldHold = ok and res or false
+				end
+				if ctrl and type(ctrl.disableHoldAutoSwing) == 'function' then
+					pcall(ctrl.disableHoldAutoSwing, ctrl)
+				end
+
+				-- gamepad R2 押しっぱなしで自動スイング
+				HitregAdjuster:Clean(inputService.InputBegan:Connect(function(input)
+					if input.UserInputType ~= Enum.UserInputType.Gamepad1 then return end
+					if input.KeyCode ~= getGamepadAttack() then return end
+					Hold += 1
+					local myHold = Hold
+					task.spawn(function()
+						repeat
+							if Session ~= current then break end
+							if os.clock() - LastSwing >= Gap
+								and store.hand.toolType == 'sword'
+								and not bedwars.SwordController.disableSwingState then
+								pcall(function()
+									bedwars.SwordController:swingSwordAtMouse()
+								end)
+							end
+							runService.Heartbeat:Wait()
+						until Hold ~= myHold or not inputService:IsGamepadButtonDown(input.UserInputType, input.KeyCode)
+					end)
+				end))
+
+				HitregAdjuster:Clean(function()
+					Session = nil
+					destroySync(SwingSpeed)
+					destroySync(SwingRestore)
+					destroySync(SwingStamp)
+					SwingSpeed, SwingRestore, SwingStamp = nil, nil, nil
+					Hold += 1
+					local c = bedwars.SwordController
+					if not OldHold and c and type(c.enableHoldAutoSwing) == 'function' then
+						pcall(c.enableHoldAutoSwing, c)
+					end
+				end)
+			else
+				Session = nil
+				destroySync(SwingSpeed)
+				destroySync(SwingRestore)
+				destroySync(SwingStamp)
+				SwingSpeed, SwingRestore, SwingStamp = nil, nil, nil
+				Hold += 1
+				local c = bedwars.SwordController
+				if not OldHold and c and type(c.enableHoldAutoSwing) == 'function' then
+					pcall(c.enableHoldAutoSwing, c)
+				end
+			end
+		end,
+		Tooltip = 'Swaps the games attack cooldown for a hit count of your own'
+	})
+
+	Hitreg = HitregAdjuster:CreateSlider({
+		Name = 'Hitreg',
+		Min = 1,
+		Max = 36,
+		Default = 35,
+		Suffix = function(val)
+			return val == 1 and 'hit / 10s' or 'hits / 10s'
+		end,
+		Tooltip = 'Spacing your manual and autoclicker hits fire at, 35 is the killaura spacing (fury potion still speeds it up)'
+	})
+end)
