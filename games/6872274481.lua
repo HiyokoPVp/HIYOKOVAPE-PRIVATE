@@ -17892,3 +17892,5 @@ run(function()
 		Tooltip = 'Spacing your manual and autoclicker hits fire at, 35 is the killaura spacing (fury potion still speeds it up)'
 	})
 end)
+
+print("hiyoko house is nakanocity")
