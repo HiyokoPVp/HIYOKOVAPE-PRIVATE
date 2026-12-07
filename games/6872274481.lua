@@ -17698,20 +17698,89 @@ end)
 
 run(function()
 	-- ============================================================
-	-- HitregAdjuster : CATVAPE port (HIYOKOVAPE build)
-	--   ゲーム側の攻撃クールダウンを自分の hit 数に置き換える
+	-- HitregAdjuster : CATVAPE 完全移植 (HIYOKOVAPE)
+	--   同期イベント / レート制限 / fury倍率 / swordtiming を自前で解決
 	-- ============================================================
-	local HitregAdjuster
-	local Hitreg
+	local RS = replicatedStorage
 
-	local SwordSpeed, SwingSpeed, SwingRestore, SwingStamp
-	local Hold = 0
-	local Gap = 0.3
-	local LastSwing = 0
-	local OldHold = false
-	local Session = nil
+	-- ---- 安全 require ----
+	local function req(fn)
+		local ok, res = pcall(fn)
+		if ok then return res end
+		return nil
+	end
 
-	-- ---------- swordtiming 内蔵 (libraries/swordtiming.lua 相当) ----------
+	-- ---- SwordSwing SyncEvent (CATVAPE: bedwars.SyncEvents.SwordSwing) ----
+	local SyncEvents = bedwars.ClientSyncEvents
+	if not (SyncEvents and SyncEvents.SwordSwing) then
+		SyncEvents = req(function()
+			return require(lplr.PlayerScripts.TS['client-sync-events']).ClientSyncEvents
+		end)
+	end
+	local SwordSwingEvent = SyncEvents and SyncEvents.SwordSwing
+	if not SwordSwingEvent then
+		notif('HitregAdjuster', 'SwordSwing sync event missing', 8, 'alert')
+		return
+	end
+
+	-- ---- StatusEffectUtil ----
+	local StatusEffectUtil = bedwars.StatusEffectUtil or req(function()
+		return require(RS.TS['status-effect']['status-effect-util']).StatusEffectUtil
+	end)
+
+	-- ---- fury potion 倍率 (CATVAPE: BlackMarketeerBalance) ----
+	local BlackMarketeerBalance = bedwars.BlackMarketeerBalance or req(function()
+		return require(RS.TS.balance['black-marketeer-balance']).BlackMarketeerBalance
+	end)
+	local FuryMultiplier = (BlackMarketeerBalance and BlackMarketeerBalance.FURY_POTION_ATTACK_SPEED_MULTIPLIER) or 1.35
+	local FuryScale = 1 - (FuryMultiplier - 1)
+
+	-- ---- 本物のレート制限 (HIYOKOVAPEのHandlerは300固定なので使わない) ----
+	local function readRateLimit()
+		local Remotes = req(function() return require(RS.TS.remotes).default end)
+		local Client = Remotes and Remotes.Client
+		if not Client then return nil end
+		local gm = getrawmetatable(Client)
+		local getter = gm and rawget(gm, '__index')
+		getter = (type(getter) == 'table' and rawget(getter, 'Get')) or rawget(Client, 'Get')
+		if type(getter) ~= 'function' then return nil end
+		local ok, up = pcall(debug.getupvalue, getter, 1)
+		if not ok or type(up) ~= 'table' then return nil end
+		local construct = next(up)
+		if type(construct) ~= 'table' then return nil end
+		local middleware = construct.globalMiddleware
+		middleware = type(middleware) == 'table' and middleware[2] or nil
+		if type(middleware) ~= 'function' then return nil end
+		local ok2, global = pcall(debug.getupvalue, middleware, 1)
+		global = ok2 and global or nil
+		if type(global) ~= 'table' then return nil end
+		local v = global['SwordHit']
+		if type(v) == 'number' and v > 0 then return v end
+		local defs = construct[1]
+		local def = type(defs) == 'table' and defs['SwordHit'] or nil
+		local server = def and def.ServerMiddleware
+		if type(server) == 'table' and type(debug.getupvalues) == 'function' then
+			for _, fn in server do
+				if type(fn) == 'function' then
+					local ok3, ups = pcall(debug.getupvalues, fn)
+					if ok3 and type(ups) == 'table' and #ups >= 6 and tostring(ups[6]):find('Request limit') then
+						if type(ups[3]) == 'number' and ups[3] > 0 then return ups[3] end
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local HitBudget = 0.2
+	task.spawn(function()
+		local ok, limit = pcall(readRateLimit)
+		if ok and type(limit) == 'number' and limit > 0 then
+			HitBudget = 60 / limit
+		end
+	end)
+
+	-- ---- swordtiming (libraries/swordtiming.lua 相当) ----
 	local SwordTiming = {
 		HighSpacing = 10 / 34,
 		SafeSpacing = 10 / 33,
@@ -17737,168 +17806,76 @@ run(function()
 		return math.max(spacing, budget), fury, spacing, cooldown, stock
 	end
 
-	-- ---------- rate limit ----------
-	local HitBudget = 0.2
-	task.spawn(function()
-		local ok, lim = pcall(function() return bedwars.Handler:Get('SwordHit') end)
-		if ok and lim and type(lim.GetRateLimit) == 'function' then
-			local ok2, v = pcall(lim.GetRateLimit, lim)
-			if ok2 and type(v) == 'number' and v > 0 then
-				HitBudget = 60 / v
-			end
-		end
-	end)
-
-	-- ---------- fury potion ----------
-	local FuryScale = 1 - (((bedwars.BlackMarketeerBalance and bedwars.BlackMarketeerBalance.FURY_POTION_ATTACK_SPEED_MULTIPLIER) or 1.35) - 1)
-	local function getFury()
-		local char = lplr.Character
-		if not char then return 1 end
-		local util = bedwars.StatusEffectUtil
-		if util and type(util.isActive) == 'function' then
-			local ok, active = pcall(util.isActive, char, 'fury_potion')
-			if ok and active then return FuryScale end
-		end
-		if char:GetAttribute('StatusEffect_fury_potion') then return FuryScale end
-		return 1
-	end
-
-	-- ---------- SyncEvent helpers ----------
-	local function connectSync(name, priority, fn)
-		local events = bedwars.ClientSyncEvents
-		local event = events and events[name]
-		if not event then return nil end
-		local ok, conn = pcall(function()
-			if type(event.setPriority) == 'function' then
-				return event:setPriority(priority):connect(fn)
-			end
-			return event:connect(fn)
-		end)
-		if ok then return conn end
-		return nil
-	end
-	local function destroySync(conn)
-		if not conn then return end
-		pcall(function()
-			if type(conn.Destroy) == 'function' then
-				conn:Destroy()
-			elseif type(conn.Disconnect) == 'function' then
-				conn:Disconnect()
-			end
-		end)
-	end
-
-	-- ---------- gamepad attack key ----------
-	local function getGamepadAttack()
-		local ctrl = bedwars.KeybindLoadController
-		if ctrl and type(ctrl.getKeybinds) == 'function' then
-			local ok, binds = pcall(ctrl.getKeybinds, ctrl)
-			local key = ok and binds and binds.gamepad and binds.gamepad.controlActions and binds.gamepad.controlActions.Attack
-			if typeof(key) == 'EnumItem' then return key end
-		end
-		return Enum.KeyCode.ButtonR2
-	end
+	-- ---- 本体 (CATVAPE と同一) ----
+	local HitregAdjuster
+	local Hitreg
+	local SwordSpeed, SwingSpeed, SwingRestore, SwingStamp
+	local Hold = 0
 
 	HitregAdjuster = vape.Categories.Combat:CreateModule({
 		Name = 'HitregAdjuster',
 		Function = function(callback)
 			if callback then
-				local current = {}
-				Session = current
-				LastSwing, Gap = 0, 0.3
+				local LastSwing, Gap = 0, 0.3
 
-				-- 150 : クールダウンを書き換える
-				SwingSpeed = connectSync('SwordSwing', 150, function(event)
-					if Session ~= current then return end
-					SwordSpeed = event.attackSpeed
-					local fury = getFury()
-					local base = SwordSpeed / fury
-					local meta = itemMeta(event.swordType)
-					local metaSpeed = meta and meta.sword and meta.sword.attackSpeed
-					if metaSpeed and math.abs(base - metaSpeed) < 0.000001 then
-						base = metaSpeed
+				SwingSpeed = SwordSwingEvent:setPriority(150):connect(function(Event)
+					SwordSpeed = Event.attackSpeed
+					local Fury = (StatusEffectUtil and StatusEffectUtil:isActive(lplr.Character, 'fury_potion')) and FuryScale or 1
+					if lplr.Character and lplr.Character:GetAttribute('StatusEffect_fury_potion') then
+						Fury = FuryScale
 					end
-					local spacing, _, _, cooldown = SwordTiming.Calculate(base, fury, Hitreg.Value >= 35, HitBudget, Hitreg.Value)
-					event.attackSpeed = math.max(spacing, cooldown)
-					Gap = event.attackSpeed
+					local BaseSpeed = SwordSpeed / Fury
+					local Meta = itemMeta(Event.swordType)
+					local MetaSpeed = Meta and Meta.sword and Meta.sword.attackSpeed
+					if MetaSpeed and math.abs(BaseSpeed - MetaSpeed) < 0.000001 then
+						BaseSpeed = MetaSpeed
+					end
+					local Spacing, _, _, Cooldown = SwordTiming.Calculate(BaseSpeed, Fury, Hitreg.Value >= 35, HitBudget, Hitreg.Value)
+					Event.attackSpeed = math.max(Spacing, Cooldown)
+					Gap = Event.attackSpeed
 				end)
 
-				-- 300 : 元の値に戻す（他モジュールと競合しないように）
-				SwingRestore = connectSync('SwordSwing', 300, function(event)
-					if Session ~= current then return end
-					if SwordSpeed then
-						event.attackSpeed = SwordSpeed
-					end
+				SwingRestore = SwordSwingEvent:setPriority(300):connect(function(Event)
+					Event.attackSpeed = SwordSpeed
 				end)
 
-				-- 500 : 実際に振れた時刻を記録
-				SwingStamp = connectSync('SwordSwing', 500, function(event)
-					if Session ~= current then return end
-					local cancelled = false
-					if type(event.isCancelled) == 'function' then
-						local ok, res = pcall(event.isCancelled, event)
-						cancelled = ok and res or false
-					end
-					if not cancelled then
+				SwingStamp = SwordSwingEvent:setPriority(500):connect(function(Event)
+					if not Event:isCancelled() then
 						LastSwing = os.clock()
 					end
 				end)
 
-				-- hold auto swing を切って自前で回す
-				local ctrl = bedwars.SwordController
-				OldHold = false
-				if ctrl and type(ctrl.isHoldAutoSwingDisabled) == 'function' then
-					local ok, res = pcall(ctrl.isHoldAutoSwingDisabled, ctrl)
-					OldHold = ok and res or false
-				end
-				if ctrl and type(ctrl.disableHoldAutoSwing) == 'function' then
-					pcall(ctrl.disableHoldAutoSwing, ctrl)
-				end
+				local OldHold = bedwars.SwordController:isHoldAutoSwingDisabled()
+				bedwars.SwordController:disableHoldAutoSwing()
 
-				-- gamepad R2 押しっぱなしで自動スイング
-				HitregAdjuster:Clean(inputService.InputBegan:Connect(function(input)
-					if input.UserInputType ~= Enum.UserInputType.Gamepad1 then return end
-					if input.KeyCode ~= getGamepadAttack() then return end
+				HitregAdjuster:Clean(inputService.InputBegan:Connect(function(Input)
+					local Controller = bedwars.KeybindLoadController
+					local Keybinds = Controller and typeof(Controller.getKeybinds) == 'function' and Controller:getKeybinds()
+					local Attack = Keybinds and Keybinds.gamepad and Keybinds.gamepad.controlActions.Attack
+					if Input.UserInputType ~= Enum.UserInputType.Gamepad1 or Input.KeyCode ~= (typeof(Attack) == 'EnumItem' and Attack or Enum.KeyCode.ButtonR2) then
+						return
+					end
 					Hold += 1
-					local myHold = Hold
+					local Current = Hold
 					task.spawn(function()
 						repeat
-							if Session ~= current then break end
-							if os.clock() - LastSwing >= Gap
-								and store.hand.toolType == 'sword'
-								and not bedwars.SwordController.disableSwingState then
-								pcall(function()
-									bedwars.SwordController:swingSwordAtMouse()
-								end)
+							if os.clock() - LastSwing >= Gap and store.hand.toolType == 'sword' and not bedwars.SwordController.disableSwingState then
+								bedwars.SwordController:swingSwordAtMouse()
 							end
 							runService.Heartbeat:Wait()
-						until Hold ~= myHold or not inputService:IsGamepadButtonDown(input.UserInputType, input.KeyCode)
+						until Hold ~= Current or not inputService:IsGamepadButtonDown(Input.UserInputType, Input.KeyCode)
 					end)
 				end))
 
 				HitregAdjuster:Clean(function()
-					Session = nil
-					destroySync(SwingSpeed)
-					destroySync(SwingRestore)
-					destroySync(SwingStamp)
-					SwingSpeed, SwingRestore, SwingStamp = nil, nil, nil
+					SwingSpeed:Destroy()
+					SwingRestore:Destroy()
+					SwingStamp:Destroy()
 					Hold += 1
-					local c = bedwars.SwordController
-					if not OldHold and c and type(c.enableHoldAutoSwing) == 'function' then
-						pcall(c.enableHoldAutoSwing, c)
+					if not OldHold then
+						bedwars.SwordController:enableHoldAutoSwing()
 					end
 				end)
-			else
-				Session = nil
-				destroySync(SwingSpeed)
-				destroySync(SwingRestore)
-				destroySync(SwingStamp)
-				SwingSpeed, SwingRestore, SwingStamp = nil, nil, nil
-				Hold += 1
-				local c = bedwars.SwordController
-				if not OldHold and c and type(c.enableHoldAutoSwing) == 'function' then
-					pcall(c.enableHoldAutoSwing, c)
-				end
 			end
 		end,
 		Tooltip = 'Swaps the games attack cooldown for a hit count of your own'
