@@ -4161,9 +4161,14 @@ run(function()
     end
 
     local function IsCombatTarget(ent)
-        local c = ent.Character
-        return c ~= nil and c:IsA('Model') and c.Parent ~= nil and ent.RootPart ~= nil
-        and ent.RootPart:IsDescendantOf(c) and ent.Health > 0 and ent.Targetable and not c:HasTag('ItemDrop')
+    	local c = ent.Character
+    	if not c or not c:IsA('Model') or not c.Parent then return false end
+    	if not ent.RootPart or not ent.RootPart:IsDescendantOf(c) then return false end
+    	if ent.Health <= 0 or not ent.Targetable then return false end
+    	if c:HasTag('ItemDrop') or ent.RootPart:HasTag('ItemDrop') then return false end
+    	local drops = workspace:FindFirstChild('ItemDrops')
+    	if drops and c:IsDescendantOf(drops) then return false end
+    	return true
     end
 
     -- Visualiser update
@@ -4258,6 +4263,8 @@ run(function()
         table.clear(LockSends)
         table.clear(TrailTimes); table.clear(TrailPositions)
         BurstShots, BurstWait, SwingCooldown, LastHit, OutlierStreak = 0, 0, 0, 0, 0
+        	LastAttack, LastEffect = 0, 0
+        	table.clear(TargetStamps)
     end
 
     Killaura = vape.Categories.Blatant:CreateModule({
@@ -4439,6 +4446,7 @@ run(function()
                 end
 
                 local entities, scanClock = {}, 0
+                local LastLockCharacter = nil -- [FIX] target switch detector
                 local attacked, swingOnly = {}, {}
                 
                 ;(function()
@@ -4508,6 +4516,21 @@ run(function()
 
                             if #entities > 0 then
                                 switchItem(sword.tool, 0)
+                                -- [FIX] rebuild the server tick lock when the target changes
+                                local primary = entities[1]
+                                if primary and primary.Character ~= LastLockCharacter then
+                                	LastLockCharacter = primary.Character
+                                	LockTarget, LockSent, LockStamp, LockSearch, LockOffset = 0, 0, 0, true, nil
+                                	LockSpace = T.LockTick * 17 + T.LockDrift
+                                	table.clear(LockSends)
+                                	table.clear(HitPending)
+                                	table.clear(GhostPending)
+                                	table.clear(TransitSamples); table.clear(TransitRecent)
+                                	table.clear(TargetStamps)
+                                	TransitMin, ConfirmMin, HitDeadline = nil, nil, 0
+                                	T.Spread, T.Peak, T.PeakUntil = 0, 0, 0
+                                	GhostDelay, OutlierStreak, RetryAt, RetryUntil = 0, 0, 0, 0
+                                end
                                 local selfpos = root.Position
                                 UpdateSelfRef(os.clock(), selfpos)
                                 
@@ -4632,7 +4655,9 @@ run(function()
                                             RetryAt = 0
                                         elseif un.target == v.Character then
                                             RetryAt = 0
-                                            retry = tracked
+                                            local lim = AttackRemote.GetRateLimit and AttackRemote:GetRateLimit() or 300
+                                            local cur = AttackRemote.GetCurrentRequests and AttackRemote:GetCurrentRequests() or 0
+                                            retry = tracked and cur < lim * 0.8
                                             if retry then
                                                 deadline = tick()
                                                 RetryUntil = tick() + T.RetryHold
@@ -4640,8 +4665,17 @@ run(function()
                                         end
                                     end
                                     
+                                    -- [FIX] CATVAPE latency guard: hold fire while a hit is unconfirmed
+                                    local Waiting = false
+                                    if tracked and stock and high and lplr:GetNetworkPing() >= 0.12 then
+                                    	local pending = HitPending[#HitPending]
+                                    	if pending and #HitPending < 3 and ConfirmMin and (ConfirmMin + FrameTime) < hitDelay and pending.sent == LastHit then
+                                    		deadline = math.max(deadline, LastHit + hitDelay + 0.04)
+                                    		Waiting = true
+                                    	end
+                                    end
                                     local remaining = deadline - tick()
-                                    if precise and remaining > 0 and remaining < math.min(locked and math.max(FrameTime, FrameStep) or math.min(FrameTime, FrameStep), 0.25) then
+                                    if precise and not Waiting and remaining > 0 and remaining < math.min(locked and math.max(FrameTime, FrameStep) or math.min(FrameTime, FrameStep), 0.25) then
                                         local finish = os.clock() + remaining
                                         repeat until os.clock() >= finish
                                     end
