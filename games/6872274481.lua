@@ -3914,6 +3914,14 @@ run(function()
 end)
 	
 run(function()
+    -- [FIX] AutoToggle用のisSword判定をローカルに再定義して依存関係を解決
+    local function isSword()
+        local hand = store.hand and store.hand.tool
+        if not hand then return false end
+        local meta = itemMeta(hand.Name)
+        return meta and meta.sword ~= nil
+    end
+
     local Mode
     local Expand
     local AutoToggle
@@ -3925,10 +3933,8 @@ run(function()
     local hitboxesActive = false
     local autoToggleConnection = nil
     local autoToggleFrameCounter = 0
-
-    local vector3new = Vector3.new
-    local vector3one = Vector3.one
-
+    
+    -- AEROV4と同じカラーリスト
     local colorList = {
         Red = Color3.fromRGB(255, 0, 0),
         Blue = Color3.fromRGB(0, 100, 255),
@@ -3942,6 +3948,9 @@ run(function()
         Black = Color3.fromRGB(0, 0, 0)
     }
 
+    local vector3new = Vector3.new
+    local vector3one = Vector3.one
+
     local function shouldCreateHitbox(ent)
         if not ent.Targetable then return false end
         if ent.Player and Targets and Targets.Players and Targets.Players.Enabled then return true end
@@ -3951,15 +3960,19 @@ run(function()
 
     local _wallRayParams = RaycastParams.new()
     _wallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+
     local function isTargetBehindWall(ent)
         if not Targets or not Targets.Walls or not Targets.Walls.Enabled then return false end
         if not ent.RootPart then return false end
         if not entitylib.isAlive or not entitylib.character or not entitylib.character.RootPart then return false end
+        
         local origin = entitylib.character.RootPart.Position
         local target = ent.RootPart.Position
         local direction = target - origin
+        
         _wallRayParams.FilterDescendantsInstances = {entitylib.character, ent.Character}
         local result = workspace:Raycast(origin, direction, _wallRayParams)
+        
         if result then
             local hitDist = (result.Position - origin).Magnitude
             local targetDist = direction.Magnitude
@@ -3970,6 +3983,7 @@ run(function()
 
     local cachedExpandSize = vector3new(3, 6, 3)
     local lastExpandValue = 0
+
     local function updateExpandSize(val)
         if val ~= lastExpandValue then
             lastExpandValue = val
@@ -3981,9 +3995,11 @@ run(function()
         if not shouldCreateHitbox(ent) then return end
         if isTargetBehindWall(ent) then return end
         if objects[ent] then return end
+
         for _, old in ent.Character:GetChildren() do
             if old.Name == 'AeroHitbox' then old:Destroy() end
         end
+
         local hitbox = Instance.new('Part')
         hitbox.Name = 'AeroHitbox'
         hitbox.Archivable = false
@@ -3993,37 +4009,46 @@ run(function()
         hitbox.Massless = true
         hitbox.Transparency = Visible and Visible.Enabled and 0.5 or 1
         hitbox.LocalTransparencyModifier = Visible and Visible.Enabled and 0 or 1
+        
         if Visible and Visible.Enabled and VisibleColor then
             hitbox.Color = colorList[VisibleColor.Value] or colorList.Red
         end
+        
         hitbox.Parent = ent.Character
+        
         local weld = Instance.new('Motor6D')
         weld.Part0 = hitbox
         weld.Part1 = ent.RootPart
         weld.Parent = hitbox
+        
         local ev = Instance.new('ObjectValue')
         ev.Name = 'EntityValue'
         ev.Value = ent.Character
         ev.Parent = hitbox
+        
         game:GetService('CollectionService'):AddTag(hitbox, 'Hitbox')
+        
         hitbox:GetPropertyChangedSignal('Transparency'):Connect(function()
             local want = Visible and Visible.Enabled and 0.5 or 1
             if hitbox.Transparency ~= want then
                 hitbox.Transparency = want
             end
         end)
+        
         hitbox:GetPropertyChangedSignal('LocalTransparencyModifier'):Connect(function()
             local want = Visible and Visible.Enabled and 0 or 1
             if hitbox.LocalTransparencyModifier ~= want then
                 hitbox.LocalTransparencyModifier = want
             end
         end)
+        
         objects[ent] = hitbox
     end
 
     local function clearHitboxes()
         for _, part in pairs(objects) do part:Destroy() end
         table.clear(objects)
+        
         for _, plr in playersService:GetPlayers() do
             local char = plr.Character
             if char then
@@ -4032,6 +4057,7 @@ run(function()
                 end
             end
         end
+        
         for _, ent in entitylib.List do
             local char = ent.Character
             if char then
@@ -4053,7 +4079,10 @@ run(function()
     local function handleAutoToggle()
         if not AutoToggle or not AutoToggle.Enabled then return end
         if not HitBoxes.Enabled or Mode.Value ~= 'Player' then return end
+        
+        -- [FIX] ローカル定義したisSwordを使用
         local holdingSword = isSword()
+        
         if holdingSword and not hitboxesActive then
             hitboxesActive = true
             refreshAllHitboxes()
@@ -4063,11 +4092,13 @@ run(function()
         end
     end
 
-    HitBoxes = vape.Categories.Combat:CreateModule({
+    -- [MODIFIED] カテゴリを Combat -> Blatant に変更
+    HitBoxes = vape.Categories.Blatant:CreateModule({
         Name = 'HitBoxes',
         Function = function(callback)
             if callback then
                 updateExpandSize(Expand.Value)
+                
                 if Mode.Value == 'Sword' then
                     debug.setconstant(bedwars.SwordController.swingSwordInRegion, 6, (Expand.Value / 3))
                     set = true
@@ -4079,10 +4110,12 @@ run(function()
                             createHitbox(ent)
                         end
                     end))
+                    
                     HitBoxes:Clean(entitylib.Events.EntityRemoving:Connect(function(ent)
                         local obj = objects[ent]
                         if obj then obj:Destroy() objects[ent] = nil end
                     end))
+                    
                     if AutoToggle and AutoToggle.Enabled then
                         handleAutoToggle()
                         if not autoToggleConnection or not autoToggleConnection.Connected then
@@ -4098,17 +4131,20 @@ run(function()
                     else
                         refreshAllHitboxes()
                     end
+                    
                     local hitboxThrottleCounter = 0
                     HitBoxes:Clean(runService.Heartbeat:Connect(function()
                         if not Targets or not Targets.Walls or not Targets.Walls.Enabled then return end
                         hitboxThrottleCounter = hitboxThrottleCounter + 1
                         if hitboxThrottleCounter % 20 ~= 0 then return end
+                        
                         for ent, part in pairs(objects) do
                             if isTargetBehindWall(ent) then
                                 part:Destroy()
                                 objects[ent] = nil
                             end
                         end
+                        
                         local entityList = entitylib.List
                         for i = 1, #entityList do
                             local ent = entityList[i]
