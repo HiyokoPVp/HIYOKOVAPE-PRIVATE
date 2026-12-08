@@ -17789,4 +17789,473 @@ run(function()
 	})
 end)
 
+run(function()
+	-- ============================================================
+	-- NewHitBox : 既存HitBoxesベースの強化版 (Blatant)
+	--  Mode   : Player / Sword / Both
+	--  Expand : 最大 50
+	--  LimitedSword : 剣を持っている間だけ有効
+	--  Show Hitbox  : Playerモード限定の可視化
+	-- ============================================================
+	local NewHitBox
+	local Mode, Expand, LimitedSword, ShowHitbox, HitboxColor, HitboxTransparency
+
+	local objects = {}          -- [ent] = Part
+	local set = false           -- Sword側のsetconstant適用フラグ
+	local swordActive = false   -- 実際にSword補正が入っているか
+	local holding = false       -- 剣を持っているか（毎フレーム更新）
+	local loopConn = nil        -- 常時透明ループ
+
+	local DEFAULT_SWING = 3.8
+	local MAX_EXPAND = 50
+
+	-- ---------- Sword側 ----------
+	local function applySword(val)
+		pcall(debug.setconstant, bedwars.SwordController.swingSwordInRegion, 6, val / 3)
+	end
+
+	local function updateSword()
+		if not NewHitBox.Enabled then return end
+		local mode = Mode.Value
+		local want = (mode == 'Sword' or mode == 'Both') and (not LimitedSword.Enabled or holding)
+		if want then
+			applySword(Expand.Value)
+			swordActive = true
+			set = true
+		elseif swordActive or set then
+			applySword(DEFAULT_SWING)
+			swordActive = false
+			set = false
+		end
+	end
+
+	-- ---------- Player側 ----------
+	local function isHoldingSword()
+		if store.hand and store.hand.toolType == 'sword' then return true end
+		local hand = lplr.Character and lplr.Character:FindFirstChild('HandInvItem')
+		local tool = hand and hand.Value
+		if tool and itemMeta(tool.Name).sword then return true end
+		return false
+	end
+
+	local function playerAllowed()
+		if not NewHitBox.Enabled then return false end
+		local mode = Mode.Value
+		if mode ~= 'Player' and mode ~= 'Both' then return false end
+		if LimitedSword.Enabled and not holding then return false end
+		return true
+	end
+
+	local function hitboxSize()
+		return Vector3.new(3, 6, 3) + Vector3.one * (Expand.Value / 5)
+	end
+
+	local function stylePart(part)
+		part.Size = hitboxSize()
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.Massless = true
+		part.Anchored = false
+		part.CastShadow = false
+		if ShowHitbox.Enabled then
+			part.Transparency = HitboxTransparency.Value
+			part.Material = Enum.Material.ForceField
+			part.Color = Color3.fromHSV(HitboxColor.Hue, HitboxColor.Sat, HitboxColor.Value)
+		else
+			part.Transparency = 1
+			part.LocalTransparencyModifier = 1
+		end
+	end
+
+	local function createHitbox(ent)
+		if objects[ent] then return end
+		if not ent.Targetable or not ent.Player then return end
+		if not ent.RootPart or not ent.Character then return end
+
+		local hitbox = Instance.new('Part')
+		hitbox.Name = '_NewHitBox_'
+		hitbox.Position = ent.RootPart.Position
+		stylePart(hitbox)
+		hitbox.Parent = ent.Character
+
+		local weld = Instance.new('Motor6D')
+		weld.Name = '_NewHitBoxWeld_'
+		weld.Part0 = hitbox
+		weld.Part1 = ent.RootPart
+		weld.Parent = hitbox
+
+		-- 生成された子要素も即座に透明化（可視化OFF時）
+		hitbox.DescendantAdded:Connect(function(d)
+			if d:IsA('BasePart') and not ShowHitbox.Enabled then
+				d.Transparency = 1
+			elseif d:IsA('Decal') or d:IsA('Texture') then
+				d.Transparency = 1
+			end
+		end)
+
+		objects[ent] = hitbox
+	end
+
+	local function destroyHitbox(ent)
+		local part = objects[ent]
+		if part then
+			part:Destroy()
+			objects[ent] = nil
+		end
+	end
+
+	local function clearHitboxes()
+		for _, part in objects do
+			pcall(function() part:Destroy() end)
+		end
+		table.clear(objects)
+	end
+
+	local function refreshHitboxes()
+		if not playerAllowed() then
+			clearHitboxes()
+			return
+		end
+		for _, ent in entitylib.List do
+			createHitbox(ent)
+		end
+	end
+
+	-- ★ ずっとループでPartを透明にし続ける（心臓部）
+	local function startLoop()
+		if loopConn then return end
+		loopConn = runService.RenderStepped:Connect(function()
+			if not NewHitBox.Enabled then return end
+
+			holding = isHoldingSword()
+			updateSword()
+
+			local allowed = playerAllowed()
+			for ent, part in objects do
+				if not allowed or not part.Parent or not ent.RootPart or not ent.Character or not ent.Character.Parent then
+					part:Destroy()
+					objects[ent] = nil
+					continue
+				end
+				part.Size = hitboxSize()
+				part.CanCollide = false
+				part.CanTouch = false
+				part.CanQuery = false
+				part.Massless = true
+				part.CastShadow = false
+				if ShowHitbox.Enabled then
+					part.Transparency = HitboxTransparency.Value
+					part.LocalTransparencyModifier = 0
+					part.Material = Enum.Material.ForceField
+					part.Color = Color3.fromHSV(HitboxColor.Hue, HitboxColor.Sat, HitboxColor.Value)
+				else
+					-- 毎フレーム強制透明
+					part.Transparency = 1
+					part.LocalTransparencyModifier = 1
+				end
+			end
+		end)
+		NewHitBox:Clean(function()
+			if loopConn then
+				loopConn:Disconnect()
+				loopConn = nil
+			end
+		end)
+	end
+
+	-- ---------- モジュール本体 ----------
+	NewHitBox = vape.Categories.Blatant:CreateModule({
+		Name = 'NewHitBox',
+		Function = function(callback)
+			if callback then
+				holding = isHoldingSword()
+				startLoop()
+				updateSword()
+
+				NewHitBox:Clean(entitylib.Events.EntityAdded:Connect(function(ent)
+					if playerAllowed() then
+						task.defer(createHitbox, ent)
+					end
+				end))
+				NewHitBox:Clean(entitylib.Events.EntityRemoved:Connect(destroyHitbox))
+				NewHitBox:Clean(entitylib.Events.EntityUpdated:Connect(function(ent)
+					if not playerAllowed() then
+						destroyHitbox(ent)
+					elseif ent.Targetable and ent.Player then
+						createHitbox(ent)
+					else
+						destroyHitbox(ent)
+					end
+				end))
+
+				refreshHitboxes()
+			else
+				if set or swordActive then
+					applySword(DEFAULT_SWING)
+				end
+				set = false
+				swordActive = false
+				clearHitboxes()
+			end
+		end,
+		Tooltip = 'Expands attack hitbox (Player / Sword / Both)'
+	})
+
+	Mode = NewHitBox:CreateDropdown({
+		Name = 'Mode',
+		List = {'Player', 'Sword', 'Both'},
+		Default = 'Player',
+		Function = function(val)
+			if ShowHitbox and ShowHitbox.Object then
+				ShowHitbox.Object.Visible = (val == 'Player' or val == 'Both')
+			end
+			local vis = (val == 'Player' or val == 'Both') and ShowHitbox.Enabled
+			if HitboxColor and HitboxColor.Object then HitboxColor.Object.Visible = vis end
+			if HitboxTransparency and HitboxTransparency.Object then HitboxTransparency.Object.Visible = vis end
+			if NewHitBox.Enabled then
+				clearHitboxes()
+				refreshHitboxes()
+				updateSword()
+			end
+		end,
+		Tooltip = 'Player - 相手のヒットボックスを拡大\nSword - 自分の攻撃範囲を拡大\nBoth - 両方同時に有効'
+	})
+
+	Expand = NewHitBox:CreateSlider({
+		Name = 'Expand amount',
+		Min = 0,
+		Max = MAX_EXPAND,
+		Default = 14.4,
+		Decimal = 10,
+		Function = function(val)
+			if not NewHitBox.Enabled then return end
+			updateSword()
+			for _, part in objects do
+				part.Size = hitboxSize()
+			end
+		end,
+		Suffix = function(val)
+			return val == 1 and 'stud' or 'studs'
+		end
+	})
+
+	LimitedSword = NewHitBox:CreateToggle({
+		Name = 'LimitedSword',
+		Default = false,
+		Tooltip = '剣を持っている間だけHitboxが有効になります',
+		Function = function()
+			if not NewHitBox.Enabled then return end
+			holding = isHoldingSword()
+			clearHitboxes()
+			refreshHitboxes()
+			updateSword()
+		end
+	})
+
+	ShowHitbox = NewHitBox:CreateToggle({
+		Name = 'Show Hitbox',
+		Default = false,
+		Tooltip = 'Playerモード限定：ヒットボックスを可視化します',
+		Function = function(callback)
+			if HitboxColor and HitboxColor.Object then
+				HitboxColor.Object.Visible = callback
+			end
+			if HitboxTransparency and HitboxTransparency.Object then
+				HitboxTransparency.Object.Visible = callback
+			end
+			for _, part in objects do
+				stylePart(part)
+			end
+		end
+	})
+
+	HitboxColor = NewHitBox:CreateColorSlider({
+		Name = 'Hitbox Color',
+		DefaultHue = 0,
+		Darker = true,
+		Visible = false,
+		Function = function(h, s, v)
+			if not ShowHitbox.Enabled then return end
+			for _, part in objects do
+				part.Color = Color3.fromHSV(h, s, v)
+			end
+		end
+	})
+
+	HitboxTransparency = NewHitBox:CreateSlider({
+		Name = 'Hitbox Transparency',
+		Min = 0,
+		Max = 1,
+		Default = 0.7,
+		Decimal = 10,
+		Darker = true,
+		Visible = false,
+		Function = function(val)
+			if not ShowHitbox.Enabled then return end
+			for _, part in objects do
+				part.Transparency = val
+			end
+		end
+	})
+
+	NewHitBox:CreateButton({
+		Name = 'Reset expand',
+		Function = function()
+			Expand:SetValue(14.4)
+		end,
+		Tooltip = 'Expand amountをデフォルトに戻します'
+	})
+end)
+
+run(function()
+	local NineTzESP
+	local ScreenGui
+	local CollectCount = 0 -- 途中経過を保持するための変数（モジュール外のスコープに近い扱い）
+	local MAX_COLLECT = 10
+	local ActiveLabels = {} -- 現在表示中のラベル管理用
+	
+	-- UI生成関数
+	local function CreateLabel()
+		if not ScreenGui or not ScreenGui.Parent then return end
+		
+		local label = Instance.new("TextButton")
+		label.Name = "9tz_Target"
+		label.Size = UDim2.fromOffset(40, 40)
+		-- 画面端すぎず、かつランダムな位置に配置
+		label.Position = UDim2.fromScale(
+			math.random(5, 95) / 100, 
+			math.random(10, 90) / 100
+		)
+		label.BackgroundTransparency = 1
+		label.Text = "9tz"
+		label.Font = Enum.Font.GothamBlack
+		label.TextSize = 24
+		label.TextColor3 = Color3.fromRGB(255, 255, 255)
+		label.TextTransparency = 0.7 -- 隠れてる感を出すため薄く
+		label.ZIndex = 100
+		label.AutoButtonColor = false
+		label.Parent = ScreenGui
+		
+		-- タップ時の処理
+		label.MouseButton1Click:Connect(function()
+			if label.Text == "9tz" then
+				label.Text = "Collect!"
+				label.TextColor3 = Color3.fromRGB(85, 255, 127)
+				label.TextTransparency = 0
+				label.Active = false -- 連打防止
+				
+				CollectCount += 1
+				
+				-- 演出後に削除
+				task.delay(0.5, function()
+					if label and label.Parent then
+						label:Destroy()
+					end
+				end)
+				
+				-- 勝利判定
+				if CollectCount >= MAX_COLLECT then
+					-- 勝利画面作成
+					local winFrame = Instance.new("Frame")
+					winFrame.Size = UDim2.fromScale(1, 1)
+					winFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+					winFrame.BackgroundTransparency = 0.3
+					winFrame.ZIndex = 200
+					winFrame.Parent = ScreenGui
+					
+					local winLabel = Instance.new("TextLabel")
+					winLabel.Size = UDim2.fromScale(1, 0.2)
+					winLabel.Position = UDim2.fromScale(0, 0.4)
+					winLabel.BackgroundTransparency = 1
+					winLabel.Text = "VICTORY\n10/10 Collected"
+					winLabel.Font = Enum.Font.GothamBold
+					winLabel.TextSize = 48
+					winLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
+					winLabel.TextStrokeTransparency = 0.5
+					winLabel.ZIndex = 201
+					winLabel.Parent = winFrame
+					
+					-- 自動オフ＆片付け
+					task.delay(3, function()
+						if NineTzESP and NineTzESP.Enabled then
+							NineTzESP:Toggle()
+						end
+					end)
+				else
+					-- 次のターゲットを補充（常に1つだけ表示させる場合）
+					task.delay(0.6, function()
+						if NineTzESP and NineTzESP.Enabled and CollectCount < MAX_COLLECT then
+							CreateLabel()
+						end
+					end)
+				end
+			end
+		end)
+		
+		table.insert(ActiveLabels, label)
+	end
+	
+	-- クリーンアップ関数
+	local function CleanupLabels()
+		for _, v in ipairs(ActiveLabels) do
+			pcall(function() v:Destroy() end)
+		end
+		table.clear(ActiveLabels)
+	end
+
+	NineTzESP = vape.Categories.Render:CreateModule({
+		Name = "9tzESP",
+		Function = function(callback)
+			if callback then
+				-- ScreenGui作成（再利用または新規）
+				if not ScreenGui then
+					ScreenGui = Instance.new("ScreenGui")
+					ScreenGui.Name = "9tzESP_GUI"
+					ScreenGui.ResetOnSpawn = false -- リスポーンしても消えない
+					ScreenGui.IgnoreGuiInset = true
+					ScreenGui.DisplayOrder = 999
+					ScreenGui.Parent = lplr:WaitForChild("PlayerGui")
+				end
+				ScreenGui.Enabled = true
+				
+				-- 勝利済みならリセットするか、続行するか（今回は途中再開仕様なのでリセットしない）
+				-- もし前回のセッションで勝利してたらカウントリセットしたい場合はここで判断
+				
+				-- ターゲット生成（まだ集まってない場合のみ）
+				if CollectCount < MAX_COLLECT then
+					-- 既存のラベルが残ってるか確認し、なければ生成
+					local hasActive = false
+					for _, v in ipairs(ActiveLabels) do
+						if v and v.Parent and v.Active then hasActive = true break end
+					end
+					if not hasActive then
+						CreateLabel()
+					end
+				end
+			else
+				-- OFF時：GUIは非表示にするが、CollectCountは維持する（途中再開のため）
+				if ScreenGui then
+					ScreenGui.Enabled = false
+					-- ラベルは一旦全部消す（ON時に再生成するため）
+					CleanupLabels()
+				end
+			end
+		end,
+		Tooltip = "Find and tap hidden '9tz' text. Collect 10 to win! (Progress saves on toggle)"
+	})
+	
+	-- モジュール破棄時の完全クリーンアップ
+	vape:Clean(function()
+		CollectCount = 0
+		CleanupLabels()
+		if ScreenGui then
+			ScreenGui:Destroy()
+			ScreenGui = nil
+		end
+	end)
+end)
+
 print("hiyoko house is nakanocity")
+
+print("9tz and saku is gay")
