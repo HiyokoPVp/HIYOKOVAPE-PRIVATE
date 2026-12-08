@@ -2068,17 +2068,19 @@ end
 	end
 
 	local _dmgEventData = {entityInstance=nil,damage=nil,damageType=nil,fromPosition=nil,fromEntity=nil,knockbackMultiplier=nil,knockbackId=nil,disableDamageHighlight=nil}
-	vape:Clean(bedwars.ZapNetworking.EntityDamageEventZap.On(function(...)
-		_dmgEventData.entityInstance = ...
-		_dmgEventData.damage = select(2, ...)
-		_dmgEventData.damageType = select(3, ...)
-		_dmgEventData.fromPosition = select(4, ...)
-		_dmgEventData.fromEntity = select(5, ...)
-		_dmgEventData.knockbackMultiplier = select(6, ...)
-		_dmgEventData.knockbackId = select(7, ...)
-		_dmgEventData.disableDamageHighlight = select(13, ...)
-		vapeEvents.EntityDamageEvent:Fire(_dmgEventData)
-	end))
+if vape then
+    vape:Clean(bedwars.ZapNetworking.EntityDamageEventZap.On(function(...)
+        _dmgEventData.entityInstance = ...
+        _dmgEventData.damage = select(2, ...)
+        _dmgEventData.damageType = select(3, ...)
+        _dmgEventData.fromPosition = select(4, ...)
+        _dmgEventData.fromEntity = select(5, ...)
+        _dmgEventData.knockbackMultiplier = select(6, ...)
+        _dmgEventData.knockbackId = select(7, ...)
+        _dmgEventData.disableDamageHighlight = select(13, ...)
+        vapeEvents.EntityDamageEvent:Fire(_dmgEventData)
+    end))
+end
 
 		vape:Clean(playersService.PlayerRemoving:Connect(function(plr)
 		store.inventories[plr] = nil
