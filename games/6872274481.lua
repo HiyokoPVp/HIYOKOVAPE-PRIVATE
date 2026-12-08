@@ -3914,91 +3914,351 @@ run(function()
 end)
 	
 run(function()
-	local Mode
-	local Expand
-	local objects, set = {}
-	
-	local function createHitbox(ent)
-		if ent.Targetable and ent.Player then
-			local hitbox = Instance.new('Part')
-			hitbox.Size = Vector3.new(3, 6, 3) + Vector3.one * (Expand.Value / 5)
-			hitbox.Position = ent.RootPart.Position
-			hitbox.CanCollide = false
-			hitbox.Massless = true
-			hitbox.Transparency = 1
-			hitbox.Parent = ent.Character
-			local weld = Instance.new('Motor6D')
-			weld.Part0 = hitbox
-			weld.Part1 = ent.RootPart
-			weld.Parent = hitbox
-			objects[ent] = hitbox
-		end
-	end
-	
-	HitBoxes = vape.Categories.Blatant:CreateModule({
-		Name = 'HitBoxes',
-		Function = function(callback)
-			if callback then
-				if Mode.Value == 'Sword' then
-					pcall(debug.setconstant, bedwars.SwordController.swingSwordInRegion, 6, (Expand.Value / 3))
-					set = true
-				else
-					HitBoxes:Clean(entitylib.Events.EntityAdded:Connect(createHitbox))
-					HitBoxes:Clean(entitylib.Events.EntityRemoved:Connect(function(ent)
-						if objects[ent] then
-							objects[ent]:Destroy()
-							objects[ent] = nil
-						end
-					end))
-					for _, ent in entitylib.List do
-						createHitbox(ent)
-					end
-				end
-			else
-				if set then
-					pcall(debug.setconstant, bedwars.SwordController.swingSwordInRegion, 6, 3.8)
-					set = nil
-				end
-				for _, part in objects do
-					part:Destroy()
-				end
-				table.clear(objects)
-			end
-		end,
-		Tooltip = 'Expands attack hitbox'
-	})
-	Mode = HitBoxes:CreateDropdown({
-		Name = 'Mode',
-		List = {'Sword', 'Player'},
-		Function = function()
-			if HitBoxes.Enabled then
-				HitBoxes:Toggle()
-				HitBoxes:Toggle()
-			end
-		end,
-		Tooltip = 'Sword - Increases the range around you to hit entities\nPlayer - Increases the players hitbox'
-	})
-	Expand = HitBoxes:CreateSlider({
-		Name = 'Expand amount',
-		Min = 0,
-		Max = 14.4,
-		Default = 14.4,
-		Decimal = 10,
-		Function = function(val)
-			if HitBoxes.Enabled then
-				if Mode.Value == 'Sword' then
-					pcall(debug.setconstant, bedwars.SwordController.swingSwordInRegion, 6, (val / 3))
-				else
-					for _, part in objects do
-						part.Size = Vector3.new(3, 6, 3) + Vector3.one * (val / 5)
-					end
-				end
-			end
-		end,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
+    local Mode
+    local Expand
+    local AutoToggle
+    local Visible
+    local VisibleColor
+    local Targets
+    local objects = {}
+    local set = false
+    local hitboxesActive = false
+    local autoToggleConnection = nil
+    local autoToggleFrameCounter = 0
+
+    local vector3new = Vector3.new
+    local vector3one = Vector3.one
+
+    local colorList = {
+        Red = Color3.fromRGB(255, 0, 0),
+        Blue = Color3.fromRGB(0, 100, 255),
+        Green = Color3.fromRGB(0, 255, 0),
+        Yellow = Color3.fromRGB(255, 255, 0),
+        Orange = Color3.fromRGB(255, 140, 0),
+        Purple = Color3.fromRGB(180, 0, 255),
+        White = Color3.fromRGB(255, 255, 255),
+        Cyan = Color3.fromRGB(0, 255, 255),
+        Pink = Color3.fromRGB(255, 50, 150),
+        Black = Color3.fromRGB(0, 0, 0)
+    }
+
+    local function shouldCreateHitbox(ent)
+        if not ent.Targetable then return false end
+        if ent.Player and Targets and Targets.Players and Targets.Players.Enabled then return true end
+        if not ent.Player and Targets and Targets.NPCs and Targets.NPCs.Enabled then return true end
+        return false
+    end
+
+    local _wallRayParams = RaycastParams.new()
+    _wallRayParams.FilterType = Enum.RaycastFilterType.Exclude
+    local function isTargetBehindWall(ent)
+        if not Targets or not Targets.Walls or not Targets.Walls.Enabled then return false end
+        if not ent.RootPart then return false end
+        if not entitylib.isAlive or not entitylib.character or not entitylib.character.RootPart then return false end
+        local origin = entitylib.character.RootPart.Position
+        local target = ent.RootPart.Position
+        local direction = target - origin
+        _wallRayParams.FilterDescendantsInstances = {entitylib.character, ent.Character}
+        local result = workspace:Raycast(origin, direction, _wallRayParams)
+        if result then
+            local hitDist = (result.Position - origin).Magnitude
+            local targetDist = direction.Magnitude
+            if hitDist < targetDist - 0.5 then return true end
+        end
+        return false
+    end
+
+    local cachedExpandSize = vector3new(3, 6, 3)
+    local lastExpandValue = 0
+    local function updateExpandSize(val)
+        if val ~= lastExpandValue then
+            lastExpandValue = val
+            cachedExpandSize = vector3new(3, 6, 3) + vector3one * (val / 5)
+        end
+    end
+
+    local function createHitbox(ent)
+        if not shouldCreateHitbox(ent) then return end
+        if isTargetBehindWall(ent) then return end
+        if objects[ent] then return end
+        for _, old in ent.Character:GetChildren() do
+            if old.Name == 'AeroHitbox' then old:Destroy() end
+        end
+        local hitbox = Instance.new('Part')
+        hitbox.Name = 'AeroHitbox'
+        hitbox.Archivable = false
+        hitbox.Size = cachedExpandSize
+        hitbox.Position = ent.RootPart.Position
+        hitbox.CanCollide = false
+        hitbox.Massless = true
+        hitbox.Transparency = Visible and Visible.Enabled and 0.5 or 1
+        hitbox.LocalTransparencyModifier = Visible and Visible.Enabled and 0 or 1
+        if Visible and Visible.Enabled and VisibleColor then
+            hitbox.Color = colorList[VisibleColor.Value] or colorList.Red
+        end
+        hitbox.Parent = ent.Character
+        local weld = Instance.new('Motor6D')
+        weld.Part0 = hitbox
+        weld.Part1 = ent.RootPart
+        weld.Parent = hitbox
+        local ev = Instance.new('ObjectValue')
+        ev.Name = 'EntityValue'
+        ev.Value = ent.Character
+        ev.Parent = hitbox
+        game:GetService('CollectionService'):AddTag(hitbox, 'Hitbox')
+        hitbox:GetPropertyChangedSignal('Transparency'):Connect(function()
+            local want = Visible and Visible.Enabled and 0.5 or 1
+            if hitbox.Transparency ~= want then
+                hitbox.Transparency = want
+            end
+        end)
+        hitbox:GetPropertyChangedSignal('LocalTransparencyModifier'):Connect(function()
+            local want = Visible and Visible.Enabled and 0 or 1
+            if hitbox.LocalTransparencyModifier ~= want then
+                hitbox.LocalTransparencyModifier = want
+            end
+        end)
+        objects[ent] = hitbox
+    end
+
+    local function clearHitboxes()
+        for _, part in pairs(objects) do part:Destroy() end
+        table.clear(objects)
+        for _, plr in playersService:GetPlayers() do
+            local char = plr.Character
+            if char then
+                for _, old in char:GetChildren() do
+                    if old.Name == 'AeroHitbox' then old:Destroy() end
+                end
+            end
+        end
+        for _, ent in entitylib.List do
+            local char = ent.Character
+            if char then
+                for _, old in char:GetChildren() do
+                    if old.Name == 'AeroHitbox' then old:Destroy() end
+                end
+            end
+        end
+    end
+
+    local function refreshAllHitboxes()
+        clearHitboxes()
+        local entityList = entitylib.List
+        for i = 1, #entityList do
+            createHitbox(entityList[i])
+        end
+    end
+
+    local function handleAutoToggle()
+        if not AutoToggle or not AutoToggle.Enabled then return end
+        if not HitBoxes.Enabled or Mode.Value ~= 'Player' then return end
+        local holdingSword = isSword()
+        if holdingSword and not hitboxesActive then
+            hitboxesActive = true
+            refreshAllHitboxes()
+        elseif not holdingSword and hitboxesActive then
+            hitboxesActive = false
+            clearHitboxes()
+        end
+    end
+
+    HitBoxes = vape.Categories.Combat:CreateModule({
+        Name = 'HitBoxes',
+        Function = function(callback)
+            if callback then
+                updateExpandSize(Expand.Value)
+                if Mode.Value == 'Sword' then
+                    debug.setconstant(bedwars.SwordController.swingSwordInRegion, 6, (Expand.Value / 3))
+                    set = true
+                else
+                    HitBoxes:Clean(entitylib.Events.EntityAdded:Connect(function(ent)
+                        if AutoToggle and AutoToggle.Enabled then
+                            if hitboxesActive then createHitbox(ent) end
+                        else
+                            createHitbox(ent)
+                        end
+                    end))
+                    HitBoxes:Clean(entitylib.Events.EntityRemoving:Connect(function(ent)
+                        local obj = objects[ent]
+                        if obj then obj:Destroy() objects[ent] = nil end
+                    end))
+                    if AutoToggle and AutoToggle.Enabled then
+                        handleAutoToggle()
+                        if not autoToggleConnection or not autoToggleConnection.Connected then
+                            autoToggleFrameCounter = 0
+                            autoToggleConnection = runService.Heartbeat:Connect(function()
+                                autoToggleFrameCounter = autoToggleFrameCounter + 1
+                                if autoToggleFrameCounter % 5 == 0 then
+                                    handleAutoToggle()
+                                end
+                            end)
+                            HitBoxes:Clean(autoToggleConnection)
+                        end
+                    else
+                        refreshAllHitboxes()
+                    end
+                    local hitboxThrottleCounter = 0
+                    HitBoxes:Clean(runService.Heartbeat:Connect(function()
+                        if not Targets or not Targets.Walls or not Targets.Walls.Enabled then return end
+                        hitboxThrottleCounter = hitboxThrottleCounter + 1
+                        if hitboxThrottleCounter % 20 ~= 0 then return end
+                        for ent, part in pairs(objects) do
+                            if isTargetBehindWall(ent) then
+                                part:Destroy()
+                                objects[ent] = nil
+                            end
+                        end
+                        local entityList = entitylib.List
+                        for i = 1, #entityList do
+                            local ent = entityList[i]
+                            if not objects[ent] then
+                                if AutoToggle and AutoToggle.Enabled then
+                                    if hitboxesActive then createHitbox(ent) end
+                                else
+                                    createHitbox(ent)
+                                end
+                            end
+                        end
+                    end))
+                end
+            else
+                hitboxesActive = false
+                if set then
+                    debug.setconstant(bedwars.SwordController.swingSwordInRegion, 6, 3.8)
+                    set = false
+                end
+                clearHitboxes()
+            end
+        end,
+        Tooltip = 'increases attack hitbox'
+    })
+
+    HitBoxes.ExtraText = function()
+        return Expand and tostring(Expand.Value) or ''
+    end
+
+    Targets = HitBoxes:CreateTargets({
+        Players = true,
+        Walls = false,
+        NPCs = false,
+        Function = function()
+            if HitBoxes.Enabled and Mode.Value == 'Player' then
+                if AutoToggle and AutoToggle.Enabled then
+                    if hitboxesActive then refreshAllHitboxes() end
+                else
+                    refreshAllHitboxes()
+                end
+            end
+        end
+    })
+
+    Mode = HitBoxes:CreateDropdown({
+        Name = 'Mode',
+        List = {'Sword', 'Player'},
+        Function = function(val)
+            local isPlayer = val == 'Player'
+            if AutoToggle then AutoToggle.Object.Visible = isPlayer end
+            if Visible then Visible.Object.Visible = isPlayer end
+            if VisibleColor then VisibleColor.Object.Visible = isPlayer and Visible.Enabled end
+            if HitBoxes.Enabled then HitBoxes:Toggle() HitBoxes:Toggle() end
+        end,
+    })
+
+    Expand = HitBoxes:CreateSlider({
+        Name = 'Expand amount',
+        Min = 0,
+        Max = 50,
+        Default = 14.4,
+        Decimal = 10,
+        Function = function(val)
+            updateExpandSize(val)
+            pcall(function() vape:UpdateTextGUI() end)
+            if HitBoxes.Enabled then
+                if Mode.Value == 'Sword' then
+                    debug.setconstant(bedwars.SwordController.swingSwordInRegion, 6, (val / 3))
+                else
+                    for _, part in pairs(objects) do part.Size = cachedExpandSize end
+                end
+            end
+        end,
+        Suffix = function(val)
+            return val == 1 and 'stud' or 'studs'
+        end
+    })
+
+    AutoToggle = HitBoxes:CreateToggle({
+        Name = 'Auto Toggle',
+        Default = false,
+        Tooltip = 'enables hitbox when holding sword, disable when not',
+        Function = function(callback)
+            if callback then
+                if autoToggleConnection then autoToggleConnection:Disconnect() end
+                hitboxesActive = false
+                autoToggleFrameCounter = 0
+                autoToggleConnection = runService.Heartbeat:Connect(function()
+                    autoToggleFrameCounter = autoToggleFrameCounter + 1
+                    if autoToggleFrameCounter % 5 == 0 then
+                        handleAutoToggle()
+                    end
+                end)
+                HitBoxes:Clean(autoToggleConnection)
+                handleAutoToggle()
+            else
+                if autoToggleConnection then
+                    autoToggleConnection:Disconnect()
+                    autoToggleConnection = nil
+                end
+                hitboxesActive = false
+                if HitBoxes.Enabled and Mode.Value == 'Player' then
+                    refreshAllHitboxes()
+                end
+            end
+        end
+    })
+
+    Visible = HitBoxes:CreateToggle({
+        Name = 'Visible',
+        Default = false,
+        Function = function(callback)
+            if VisibleColor then VisibleColor.Object.Visible = callback end
+            if HitBoxes.Enabled and Mode.Value == 'Player' then
+                local transparency = callback and 0.5 or 1
+                local col = callback and VisibleColor and (colorList[VisibleColor.Value] or colorList.Red) or nil
+                for _, part in pairs(objects) do
+                    part.LocalTransparencyModifier = callback and 0 or 1
+                    part.Transparency = transparency
+                    if col then part.Color = col end
+                end
+            end
+        end
+    })
+
+    VisibleColor = HitBoxes:CreateDropdown({
+        Name = 'Hitbox Color',
+        List = {'Red', 'Blue', 'Green', 'Yellow', 'Orange', 'Purple', 'White', 'Cyan', 'Pink', 'Black'},
+        Default = 'Red',
+        Visible = false,
+        Function = function(val)
+            if HitBoxes.Enabled and Mode.Value == 'Player' and Visible.Enabled then
+                local col = colorList[val] or colorList.Red
+                for _, part in pairs(objects) do part.Color = col end
+            end
+        end
+    })
+
+    task.spawn(function()
+        repeat task.wait() until Mode and Mode.Value
+        local isPlayer = Mode.Value == 'Player'
+        AutoToggle.Object.Visible = isPlayer
+        Visible.Object.Visible = isPlayer
+    end)
+
+    task.defer(function()
+        if VisibleColor and VisibleColor.Object then
+            VisibleColor.Object.Visible = false
+        end
+    end)
 end)
 	
 run(function()
@@ -17786,325 +18046,6 @@ run(function()
 			return val == 1 and 'hit / 10s' or 'hits / 10s'
 		end,
 		Tooltip = 'Spacing your manual and autoclicker hits fire at, 35 is the killaura spacing (fury potion still speeds it up)'
-	})
-end)
-
-run(function()
-	-- ============================================================
-	-- NewHitBox : 既存HitBoxesベースの強化版 (Blatant)
-	--  Mode   : Player / Sword / Both
-	--  Expand : 最大 50
-	--  LimitedSword : 剣を持っている間だけ有効
-	--  Show Hitbox  : Playerモード限定の可視化
-	-- ============================================================
-	local NewHitBox
-	local Mode, Expand, LimitedSword, ShowHitbox, HitboxColor, HitboxTransparency
-
-	local objects = {}          -- [ent] = Part
-	local set = false           -- Sword側のsetconstant適用フラグ
-	local swordActive = false   -- 実際にSword補正が入っているか
-	local holding = false       -- 剣を持っているか（毎フレーム更新）
-	local loopConn = nil        -- 常時透明ループ
-
-	local DEFAULT_SWING = 3.8
-	local MAX_EXPAND = 50
-
-	-- ---------- Sword側 ----------
-	local function applySword(val)
-		pcall(debug.setconstant, bedwars.SwordController.swingSwordInRegion, 6, val / 3)
-	end
-
-	local function updateSword()
-		if not NewHitBox.Enabled then return end
-		local mode = Mode.Value
-		local want = (mode == 'Sword' or mode == 'Both') and (not LimitedSword.Enabled or holding)
-		if want then
-			applySword(Expand.Value)
-			swordActive = true
-			set = true
-		elseif swordActive or set then
-			applySword(DEFAULT_SWING)
-			swordActive = false
-			set = false
-		end
-	end
-
-	-- ---------- Player側 ----------
-	local function isHoldingSword()
-		if store.hand and store.hand.toolType == 'sword' then return true end
-		local hand = lplr.Character and lplr.Character:FindFirstChild('HandInvItem')
-		local tool = hand and hand.Value
-		if tool and itemMeta(tool.Name).sword then return true end
-		return false
-	end
-
-	local function playerAllowed()
-		if not NewHitBox.Enabled then return false end
-		local mode = Mode.Value
-		if mode ~= 'Player' and mode ~= 'Both' then return false end
-		if LimitedSword.Enabled and not holding then return false end
-		return true
-	end
-
-	local function hitboxSize()
-		return Vector3.new(3, 6, 3) + Vector3.one * (Expand.Value / 5)
-	end
-
-	local function stylePart(part)
-		part.Size = hitboxSize()
-		part.CanCollide = false
-		part.CanTouch = false
-		part.CanQuery = false
-		part.Massless = true
-		part.Anchored = false
-		part.CastShadow = false
-		if ShowHitbox.Enabled then
-			part.Transparency = HitboxTransparency.Value
-			part.Material = Enum.Material.ForceField
-			part.Color = Color3.fromHSV(HitboxColor.Hue, HitboxColor.Sat, HitboxColor.Value)
-		else
-			part.Transparency = 1
-			part.LocalTransparencyModifier = 1
-		end
-	end
-
-	local function createHitbox(ent)
-		if objects[ent] then return end
-		if not ent.Targetable or not ent.Player then return end
-		if not ent.RootPart or not ent.Character then return end
-
-		local hitbox = Instance.new('Part')
-		hitbox.Name = '_NewHitBox_'
-		hitbox.Position = ent.RootPart.Position
-		stylePart(hitbox)
-		hitbox.Parent = ent.Character
-
-		local weld = Instance.new('Motor6D')
-		weld.Name = '_NewHitBoxWeld_'
-		weld.Part0 = hitbox
-		weld.Part1 = ent.RootPart
-		weld.Parent = hitbox
-
-		-- 生成された子要素も即座に透明化（可視化OFF時）
-		hitbox.DescendantAdded:Connect(function(d)
-			if d:IsA('BasePart') and not ShowHitbox.Enabled then
-				d.Transparency = 1
-			elseif d:IsA('Decal') or d:IsA('Texture') then
-				d.Transparency = 1
-			end
-		end)
-
-		objects[ent] = hitbox
-	end
-
-	local function destroyHitbox(ent)
-		local part = objects[ent]
-		if part then
-			part:Destroy()
-			objects[ent] = nil
-		end
-	end
-
-	local function clearHitboxes()
-		for _, part in objects do
-			pcall(function() part:Destroy() end)
-		end
-		table.clear(objects)
-	end
-
-	local function refreshHitboxes()
-		if not playerAllowed() then
-			clearHitboxes()
-			return
-		end
-		for _, ent in entitylib.List do
-			createHitbox(ent)
-		end
-	end
-
-	-- ★ ずっとループでPartを透明にし続ける（心臓部）
-	local function startLoop()
-		if loopConn then return end
-		loopConn = runService.RenderStepped:Connect(function()
-			if not NewHitBox.Enabled then return end
-
-			holding = isHoldingSword()
-			updateSword()
-
-			local allowed = playerAllowed()
-			for ent, part in objects do
-				if not allowed or not part.Parent or not ent.RootPart or not ent.Character or not ent.Character.Parent then
-					part:Destroy()
-					objects[ent] = nil
-					continue
-				end
-				part.Size = hitboxSize()
-				part.CanCollide = false
-				part.CanTouch = false
-				part.CanQuery = false
-				part.Massless = true
-				part.CastShadow = false
-				if ShowHitbox.Enabled then
-					part.Transparency = HitboxTransparency.Value
-					part.LocalTransparencyModifier = 0
-					part.Material = Enum.Material.ForceField
-					part.Color = Color3.fromHSV(HitboxColor.Hue, HitboxColor.Sat, HitboxColor.Value)
-				else
-					-- 毎フレーム強制透明
-					part.Transparency = 1
-					part.LocalTransparencyModifier = 1
-				end
-			end
-		end)
-		NewHitBox:Clean(function()
-			if loopConn then
-				loopConn:Disconnect()
-				loopConn = nil
-			end
-		end)
-	end
-
-	-- ---------- モジュール本体 ----------
-	NewHitBox = vape.Categories.Blatant:CreateModule({
-		Name = 'NewHitBox',
-		Function = function(callback)
-			if callback then
-				holding = isHoldingSword()
-				startLoop()
-				updateSword()
-
-				NewHitBox:Clean(entitylib.Events.EntityAdded:Connect(function(ent)
-					if playerAllowed() then
-						task.defer(createHitbox, ent)
-					end
-				end))
-				NewHitBox:Clean(entitylib.Events.EntityRemoved:Connect(destroyHitbox))
-				NewHitBox:Clean(entitylib.Events.EntityUpdated:Connect(function(ent)
-					if not playerAllowed() then
-						destroyHitbox(ent)
-					elseif ent.Targetable and ent.Player then
-						createHitbox(ent)
-					else
-						destroyHitbox(ent)
-					end
-				end))
-
-				refreshHitboxes()
-			else
-				if set or swordActive then
-					applySword(DEFAULT_SWING)
-				end
-				set = false
-				swordActive = false
-				clearHitboxes()
-			end
-		end,
-		Tooltip = 'Expands attack hitbox (Player / Sword / Both)'
-	})
-
-	Mode = NewHitBox:CreateDropdown({
-		Name = 'Mode',
-		List = {'Player', 'Sword', 'Both'},
-		Default = 'Player',
-		Function = function(val)
-			if ShowHitbox and ShowHitbox.Object then
-				ShowHitbox.Object.Visible = (val == 'Player' or val == 'Both')
-			end
-			local vis = (val == 'Player' or val == 'Both') and ShowHitbox.Enabled
-			if HitboxColor and HitboxColor.Object then HitboxColor.Object.Visible = vis end
-			if HitboxTransparency and HitboxTransparency.Object then HitboxTransparency.Object.Visible = vis end
-			if NewHitBox.Enabled then
-				clearHitboxes()
-				refreshHitboxes()
-				updateSword()
-			end
-		end,
-		Tooltip = 'Player - 相手のヒットボックスを拡大\nSword - 自分の攻撃範囲を拡大\nBoth - 両方同時に有効'
-	})
-
-	Expand = NewHitBox:CreateSlider({
-		Name = 'Expand amount',
-		Min = 0,
-		Max = MAX_EXPAND,
-		Default = 14.4,
-		Decimal = 10,
-		Function = function(val)
-			if not NewHitBox.Enabled then return end
-			updateSword()
-			for _, part in objects do
-				part.Size = hitboxSize()
-			end
-		end,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
-
-	LimitedSword = NewHitBox:CreateToggle({
-		Name = 'LimitedSword',
-		Default = false,
-		Tooltip = '剣を持っている間だけHitboxが有効になります',
-		Function = function()
-			if not NewHitBox.Enabled then return end
-			holding = isHoldingSword()
-			clearHitboxes()
-			refreshHitboxes()
-			updateSword()
-		end
-	})
-
-	ShowHitbox = NewHitBox:CreateToggle({
-		Name = 'Show Hitbox',
-		Default = false,
-		Tooltip = 'Playerモード限定：ヒットボックスを可視化します',
-		Function = function(callback)
-			if HitboxColor and HitboxColor.Object then
-				HitboxColor.Object.Visible = callback
-			end
-			if HitboxTransparency and HitboxTransparency.Object then
-				HitboxTransparency.Object.Visible = callback
-			end
-			for _, part in objects do
-				stylePart(part)
-			end
-		end
-	})
-
-	HitboxColor = NewHitBox:CreateColorSlider({
-		Name = 'Hitbox Color',
-		DefaultHue = 0,
-		Darker = true,
-		Visible = false,
-		Function = function(h, s, v)
-			if not ShowHitbox.Enabled then return end
-			for _, part in objects do
-				part.Color = Color3.fromHSV(h, s, v)
-			end
-		end
-	})
-
-	HitboxTransparency = NewHitBox:CreateSlider({
-		Name = 'Hitbox Transparency',
-		Min = 0,
-		Max = 1,
-		Default = 0.7,
-		Decimal = 10,
-		Darker = true,
-		Visible = false,
-		Function = function(val)
-			if not ShowHitbox.Enabled then return end
-			for _, part in objects do
-				part.Transparency = val
-			end
-		end
-	})
-
-	NewHitBox:CreateButton({
-		Name = 'Reset expand',
-		Function = function()
-			Expand:SetValue(14.4)
-		end,
-		Tooltip = 'Expand amountをデフォルトに戻します'
 	})
 end)
 
