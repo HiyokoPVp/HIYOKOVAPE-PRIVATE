@@ -1671,14 +1671,14 @@ local RemoteHandler = {CachedRemotes = {}}
 						end
 					end
 
-					if suc and plr then
-						if getAccountTier(lplr) == 0 and getAccountTier(plr) <= 4 then
-							return
-						end
-						if getAccountTier(plr) >= 99 and getAccountTier(lplr) >= 4 then
-							return
-						end
-					end
+					-- if suc and plr then 
+						-- if getAccountTier(lplr) == 0 and getAccountTier(plr) <= 4 then
+							-- return
+						-- end
+						-- if getAccountTier(plr) >= 99 and getAccountTier(lplr) >= 4 then
+							-- return
+						-- end
+					-- end
 
 					return call:SendToServer(attackTable, ...)
 				end
