@@ -2070,6 +2070,7 @@ end
 	local _dmgEventData = {entityInstance=nil,damage=nil,damageType=nil,fromPosition=nil,fromEntity=nil,knockbackMultiplier=nil,knockbackId=nil,disableDamageHighlight=nil}
 if vape then
     vape:Clean(bedwars.ZapNetworking.EntityDamageEventZap.On(function(...)
+		print("HI!!!!!!!")
         _dmgEventData.entityInstance = ...
         _dmgEventData.damage = select(2, ...)
         _dmgEventData.damageType = select(3, ...)
