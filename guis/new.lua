@@ -5806,7 +5806,7 @@ mainapi:CreateCategory({
 })
 
 mainapi:CreateCategory({
-	Name = 'Kit',
+	Name = 'Kits',
 	Icon = getcustomasset('newvape/assets/new/utilityicon.png'),
 	Size = UDim2.fromOffset(15, 14)
 })
