@@ -6950,127 +6950,86 @@ run(function()
 end)
 
 run(function()
-	local Speed
-	local Mode
-	local Value
-	local WallCheck
-	local AutoJump
-	local AlwaysJump
-	local savedImpulseTime
-	local rayCheck = cloneRaycast()
-	rayCheck.RespectCanCollide = true
-	rayCheck.FilterDescendantsInstances = {lplr.Character, gameCamera}
-	
-	Speed = vape.Categories.Blatant:CreateModule({
-		Name = 'Speed',
-		Function = function(callback)
-			frictionTable.Speed = callback or nil
-			updateVelocity()
-			pcall(function()
-				debug.setconstant(bedwars.WindWalkerController.updateSpeed, 7, callback and 'constantSpeedMultiplier' or 'moveSpeedMultiplier')
-			end)
-	
-			if callback then
-				if savedImpulseTime == nil then
-					savedImpulseTime = bedwars.StatefulEntityKnockbackController.lastImpulseTime
-				end
-				Speed:Clean(function()
-					pcall(function()
-						bedwars.StatefulEntityKnockbackController.lastImpulseTime = (savedImpulseTime ~= nil and savedImpulseTime ~= math.huge) and savedImpulseTime or time()
-					end)
-					savedImpulseTime = nil
-					pcall(function()
-						if entitylib.isAlive then
-							local root = entitylib.character.RootPart
-							root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-						end
-					end)
-					pcall(function()
-						bedwars.SprintController:setSpeed(bedwars.SprintController:isSprinting() and 20 or 14)
-					end)
-				end)
-				Speed:Clean(runService.PreSimulation:Connect(function(dt)
-					if not Speed.Enabled then return end
-					bedwars.StatefulEntityKnockbackController.lastImpulseTime = math.huge
-					if entitylib.isAlive then
-						if not (vape.Modules.Fly and vape.Modules.Fly.Enabled) and not (vape.Modules.LongJump and vape.Modules.LongJump.Enabled) then
-							bedwars.SprintController:setSpeed(Mode.Value == 'CFrame' and 20 or Value.Value)
-							if Mode.Value == 'CFrame' then
-								local state = entitylib.character.Humanoid:GetState()
-								if state == Enum.HumanoidStateType.Climbing then return end
-			
-								local root, velo = entitylib.character.RootPart, getSpeed()
-								local moveDirection = entitylib.character.Humanoid.MoveDirection
-								local destination = (moveDirection * math.max(Value.Value - velo, 0) * dt)
-			
-								if WallCheck.Enabled then
-									rayCheck.CollisionGroup = root.CollisionGroup
-									local ray = workspace:Raycast(root.Position, destination, rayCheck)
-									if ray then
-										destination = ((ray.Position + ray.Normal) - root.Position)
-									end
-								end
-			
-								root.CFrame += destination
-								root.AssemblyLinearVelocity = (moveDirection * velo) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-								if AutoJump.Enabled and (state == Enum.HumanoidStateType.Running or state == Enum.HumanoidStateType.Landed) and moveDirection ~= Vector3.zero and (Attacking or AlwaysJump.Enabled) then
-									entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-								end
-							end
-						end
-					end
-				end))
-			else
-				pcall(function()
-					bedwars.StatefulEntityKnockbackController.lastImpulseTime = (savedImpulseTime ~= nil and savedImpulseTime ~= math.huge) and savedImpulseTime or time()
-				end)
-				savedImpulseTime = nil
-				pcall(function()
-					if entitylib.isAlive then
-						local root = entitylib.character.RootPart
-						root.AssemblyLinearVelocity = Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
-					end
-				end)
-				pcall(function()
-					bedwars.SprintController:setSpeed(bedwars.SprintController:isSprinting() and 20 or 14)
-				end)
-			end
-		end,
-		ExtraText = function()
-			return 'Heatseeker'
-		end,
-		Tooltip = 'increases your movement with various methods.'
-	})
-	Mode = Speed:CreateDropdown({
-		Name = 'Method',
-		List = {'Bedwars', 'CFrame'},
-		Default = 'CFrame'
-	})
-	Value = Speed:CreateSlider({
-		Name = 'Speed',
-		Min = 1,
-		Max = 23,
-		Default = 23,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
-	WallCheck = Speed:CreateToggle({
-		Name = 'Wall Check',
-		Default = true
-	})
-	AutoJump = Speed:CreateToggle({
-		Name = 'AutoJump',
-		Function = function(callback)
-			AlwaysJump.Object.Visible = callback
-		end
-	})
-	AlwaysJump = Speed:CreateToggle({
-		Name = 'Always Jump',
-		Visible = false,
-		Darker = true
-	})
+    -- Speed : CATVAPE port (Blatant / Legit)
+    local Speed, Mode, Value, WallCheck, AutoJump, AlwaysJump
+    local Modifier = {}
+    local rayCheck = RaycastParams.new()
+    rayCheck.RespectCanCollide = true
+    Speed = vape.Categories.Blatant:CreateModule({
+        Name = 'Speed',
+        Function = function(callback)
+            local blatant = callback and Mode.Value == 'Blatant'
+            frictionTable.Speed = blatant or nil
+            updateVelocity()
+            pcall(function()
+                debug.setconstant(bedwars.WindWalkerController.updateSpeed, 7, blatant and 'constantSpeedMultiplier' or 'moveSpeedMultiplier')
+            end)
+            pcall(function()
+                bedwars.StatefulEntityKnockbackController.lastImpulseTime = blatant and math.huge or time()
+            end)
+            if callback then
+                if not blatant then
+                    Modifier.moveSpeedMultiplier = Value.Value / 20
+                    local ok, handle = pcall(function()
+                        return bedwars.SprintController:getMovementStatusModifier():addModifier(Modifier)
+                    end)
+                    if ok and handle then
+                        Speed:Clean(function() pcall(function() handle:Destroy() end) end)
+                    end
+                end
+                Speed:Clean(runService.PreSimulation:Connect(function(dt)
+                    if blatant then
+                        pcall(function() bedwars.StatefulEntityKnockbackController.lastImpulseTime = math.huge end)
+                    end
+                    if entitylib.isAlive and not (vape.Modules.Fly and vape.Modules.Fly.Enabled) and not (vape.Modules.InfiniteFly and vape.Modules.InfiniteFly.Enabled) and not (vape.Modules.LongJump and vape.Modules.LongJump.Enabled) and (type(isnetworkowner) ~= 'function' or isnetworkowner(entitylib.character.RootPart)) then
+                        local state = entitylib.character.Humanoid:GetState()
+                        if state == Enum.HumanoidStateType.Climbing then return end
+                        local moveDirection = AntiFallDirection or entitylib.character.Humanoid.MoveDirection
+                        if blatant then
+                            local root, velo = entitylib.character.RootPart, getSpeed()
+                            local destination = moveDirection * math.max(Value.Value - velo, 0) * dt
+                            if WallCheck.Enabled then
+                                rayCheck.FilterDescendantsInstances = {lplr.Character, gameCamera}
+                                rayCheck.CollisionGroup = root.CollisionGroup
+                                local ray = workspace:Raycast(root.Position, destination, rayCheck)
+                                if ray then destination = (ray.Position + ray.Normal) - root.Position end
+                            end
+                            root.CFrame += destination
+                            root.AssemblyLinearVelocity = (moveDirection * velo) + Vector3.new(0, root.AssemblyLinearVelocity.Y, 0)
+                        end
+                        if AutoJump.Enabled and (state == Enum.HumanoidStateType.Running or state == Enum.HumanoidStateType.Landed) and moveDirection ~= Vector3.zero and (Attacking or AlwaysJump.Enabled) then
+                            entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+                        end
+                    end
+                end))
+            end
+        end,
+        ExtraText = function() return Mode.Value end,
+        Tooltip = 'Increases your movement with various methods.'
+    })
+    Mode = Speed:CreateDropdown({
+        Name = 'Mode', List = {'Blatant', 'Legit'}, Default = 'Blatant',
+        Function = function(val)
+            if WallCheck.Object then WallCheck.Object.Visible = val == 'Blatant' end
+            if Speed.Enabled then Speed:Toggle() Speed:Toggle() end
+        end,
+        Tooltip = 'Blatant - Heatseeker, moves your root forward every frame\nLegit - Raises your walkspeed through the games own speed system'
+    })
+    Value = Speed:CreateSlider({
+        Name = 'Speed', Min = 1, Max = 23, Default = 22,
+        Suffix = function(v) return v == 1 and 'stud' or 'studs' end,
+        Function = function(val)
+            if Speed.Enabled and Mode.Value == 'Legit' then
+                Modifier.moveSpeedMultiplier = val / 20
+                pcall(function() bedwars.SprintController:getMovementStatusModifier():updateModifiers() end)
+            end
+        end
+    })
+    WallCheck = Speed:CreateToggle({Name = 'Wall Check', Default = true})
+    AutoJump = Speed:CreateToggle({Name = 'AutoJump', Function = function(call) AlwaysJump.Object.Visible = call end})
+    AlwaysJump = Speed:CreateToggle({Name = 'Always Jump', Visible = false, Darker = true})
 end)
+
 
 run(function()
 	local FastPlace
