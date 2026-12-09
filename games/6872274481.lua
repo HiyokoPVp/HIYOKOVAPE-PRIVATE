@@ -5310,83 +5310,122 @@ end)
 
 run(function()
 	local NoFall
-	local Chance
-	local voidParams = RaycastParams.new()
-	voidParams.FilterType = Enum.RaycastFilterType.Exclude
-	voidParams.IgnoreWater = true
-	local lastVoidCheck = 0
-	local cachedVoid = false
+	local Damage
+	local Disabled = setmetatable({}, {__mode = 'k'})
+	local GroundHit
 
-	local voidOffsets = {
-		Vector3.new(0, 0, 0),
-		Vector3.new(2, 0, 0),
-		Vector3.new(-2, 0, 0),
-		Vector3.new(0, 0, 2),
-		Vector3.new(0, 0, -2)
-	}
+	if store.cannonFlight == nil then store.cannonFlight = false end
+	if store.infinitefly == nil then store.infinitefly = false end
 
-	local function nearVoid(position)
-		if not entitylib.isAlive then return false end
-		local now = tick()
-		if (now - lastVoidCheck) < 0.1 then
-			return cachedVoid
+	task.spawn(function()
+		local ok, h = pcall(function() return bedwars.Handler:Get('GroundHit') end)
+		if ok and h and h.Success then
+			GroundHit = h
+			return
 		end
-		lastVoidCheck = now
-		voidParams.FilterDescendantsInstances = {entitylib.character.Character, gameCamera}
+		local ok2, r = pcall(function()
+			return bedwars.Client:Get(remotes.GroundHit or 'GroundHit')
+		end)
+		if ok2 and r then GroundHit = r.instance or r end
+	end)
 
-		local down = Vector3.new(0, -600, 0)
-		for _, off in voidOffsets do
-			if workspace:Raycast(position + off, down, voidParams) then
-				cachedVoid = false
-				return false
+	local function fireGround(vec)
+		if not GroundHit then return end
+		pcall(function()
+			if type(GroundHit.Fire) == 'function' then
+				GroundHit:Fire('SendToServer', nil, vec, workspace:GetServerTimeNow())
+			elseif type(GroundHit.SendToServer) == 'function' then
+				GroundHit:SendToServer(nil, vec, workspace:GetServerTimeNow())
+			elseif type(GroundHit.FireServer) == 'function' then
+				GroundHit:FireServer(nil, vec, workspace:GetServerTimeNow())
+			end
+		end)
+	end
+
+	local function disableStates(humanoid)
+		if not canDebug or type(getconnections) ~= 'function' then return end
+		if not humanoid or Disabled[humanoid] then return end
+		Disabled[humanoid] = {}
+		for _, v in getconnections(humanoid.StateChanged) do
+			pcall(function()
+				v:Disable()
+				table.insert(Disabled[humanoid], v)
+			end)
+		end
+	end
+
+	local function restoreStates()
+		for _, list in Disabled do
+			for _, v in list do
+				pcall(function() v:Enable() end)
 			end
 		end
-
-		cachedVoid = true
-		return true
+		table.clear(Disabled)
 	end
 
 	NoFall = vape.Categories.Blatant:CreateModule({
 		Name = 'NoFall',
 		Function = function(callback)
 			if callback then
-				NoFall:Clean(runService.Heartbeat:Connect(function(dt)
-					if entitylib.isAlive and store.matchState == 1 then
-						local root = entitylib.character.RootPart
-						local v = root.Velocity
+				if entitylib.isAlive then
+					disableStates(entitylib.character.Humanoid)
+				end
 
-						if root.Velocity.Y < -35 and not nearVoid(root.Position) then
-							if math.random(1, 100) <= Chance.Value then
-								root.Velocity = Vector3.new(0,2.5,0)
-								entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Landed)
-								runService.PreRender:Wait()
-								root.Velocity = v
+				local tracked, lastHit = 0, 0
+
+				NoFall:Clean(runService.PostSimulation:Connect(function()
+					if entitylib.isAlive and store.matchState == 1
+						and not store.cannonFlight and not store.infinitefly then
+						local root = entitylib.character.RootPart
+						local velocity = root.AssemblyLinearVelocity
+
+						if tracked < -(45 + (Damage.Value * 0.75)) then
+							local cushion = Vector3.new(0, 2.5, 0)
+							root.AssemblyLinearVelocity = cushion
+							entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Landed)
+							runService.PreRender:Wait()
+							if root.AssemblyLinearVelocity == cushion then
+								root.AssemblyLinearVelocity = velocity
+							end
+							if os.clock() - lastHit >= 0.1 then
+								fireGround(Vector3.new(0, tracked, 0))
+								lastHit = os.clock()
 							end
 						end
+
+						tracked = velocity.Y
+					else
+						tracked = 0
 					end
 				end))
 
-				NoFall:Clean(entitylib.Events.LocalAdded:Connect(function(char)
-					local animator = char.Humanoid:WaitForChild('Animator', 1)
-					if animator and NoFall.Enabled then
-						task.wait(.5)
-						NoFall:Toggle()
-						NoFall:Toggle()
-					end
+				NoFall:Clean(entitylib.Events.LocalAdded:Connect(function(ent)
+					task.spawn(function()
+						if ent.Humanoid and ent.Humanoid:WaitForChild('Animator', 5) then
+							task.wait(0.5)
+							if canDebug and NoFall.Enabled and not Disabled[ent.Humanoid] then
+								disableStates(ent.Humanoid)
+							end
+						end
+					end)
 				end))
+			else
+				restoreStates()
 			end
 		end,
-		Tooltip = 'take no fall damage'
+		Tooltip = 'Prevents taking fall damage.'
 	})
 
-	Chance = NoFall:CreateSlider({
-		Name = 'Chance',
-		Min = 1,
+	Damage = NoFall:CreateSlider({
+		Name = 'Damage',
+		Min = 0,
 		Max = 100,
-		Default = 100,
-		Suffix = '%'
+		Default = 0,
+		Suffix = '%',
+		Tooltip = 'How much of each fall lands on you, it only starts saving you once you are dropping faster than this lets through'
 	})
 end)
+
 
 run(function()
 	local ProjectileAimbot
@@ -23602,4 +23641,67 @@ run(function()
 		Default = 'Default',
 		Tooltip = 'Choose which direction to redirect your knockback'
 	})
+end)
+
+run(function()
+	local PickupRange
+	local Range
+	local Network
+	local Lower
+	
+	PickupRange = vape.Categories.Utility:CreateModule({
+		Name = 'PickupRange',
+		Function = function(callback)
+			if callback then
+				local items = collection('ItemDrop', PickupRange)
+				repeat
+					if entitylib.isAlive then
+						local localPosition = entitylib.character.RootPart.Position
+						for _, v in items do
+							if tick() - (v:GetAttribute('ClientDropTime') or 0) < 2 then continue end
+							if isnetworkowner(v) and Network.Enabled and entitylib.character.Humanoid.Health > 0 then 
+								v.CFrame = CFrame.new(localPosition - Vector3.new(0, 3, 0)) 
+							end
+							
+							if (localPosition - v.Position).Magnitude <= Range.Value then
+								if Lower.Enabled and (localPosition.Y - v.Position.Y) < (entitylib.character.HipHeight - 1) then continue end
+								task.spawn(function()
+									bedwars.Client:Get(remotes.PickupItem):CallServerAsync({
+										itemDrop = v
+									}):andThen(function(suc)
+										if suc and bedwars.SoundList then
+											bedwars.SoundManager:playSound(bedwars.SoundList.PICKUP_ITEM_DROP)
+											local sound = itemMeta(v.Name).pickUpOverlaySound
+											if sound then
+												bedwars.SoundManager:playSound(sound, {
+													position = v.Position,
+													volumeMultiplier = 0.9
+												})
+											end
+										end
+									end)
+								end)
+							end
+						end
+					end
+					task.wait(0.1)
+				until not PickupRange.Enabled
+			end
+		end,
+		Tooltip = 'Picks up items from a farther distance'
+	})
+	Range = PickupRange:CreateSlider({
+		Name = 'Range',
+		Min = 1,
+		Max = 10,
+		Default = 10,
+		Suffix = function(val) 
+			return val == 1 and 'stud' or 'studs' 
+		end
+	})
+	Network = PickupRange:CreateToggle({
+		Name = 'Network TP',
+		Default = true
+	})
+	Lower = PickupRange:CreateToggle({Name = 'Feet Check'})
 end)
