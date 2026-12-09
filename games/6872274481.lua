@@ -4002,337 +4002,224 @@ run(function()
 end)  
 	
 run(function()
-	local Attack
-	local Mine
-	local Place
-	local oldAttackReach, oldMineReach, oldPlaceReach
-	local oldRegionTarget
-	local oldSwingAtMouse
-	local lastExtendedAt = 0
-	local SwordReach, MineReach
-
-	local function extendedSwordSwing()
-		if not Reach.Enabled or not SwordReach.Enabled or not entitylib.isAlive then return end
-		local held = store.hand and store.hand.tool
-		local metadata = held and bedwars.ItemMeta[held.Name]
-		local sword = metadata and metadata.sword
-		if not sword or sword.chargedAttack then return end
-		local controller = bedwars.SwordController
-		if not controller or controller.disableSwingState then return end
-		local character = lplr.Character
-		local root = character and character.PrimaryPart
-		if not root then return end
-		local nativeRange = getReach(held)
-		if type(nativeRange) ~= 'number' or nativeRange <= 0 then
-			nativeRange = 14.4
-		end
-		if Attack.Value <= nativeRange then return end
-		local target = entitylib.EntityPosition({
-			Origin = root.Position,
-			Range = Attack.Value,
-			Wallcheck = true,
-			Part = 'RootPart',
-			Players = true,
-			NPCs = true,
-			Sort = sortmethods.Cursor
-		})
-		local targetRoot = target and target.RootPart
-		local targetChar = target and target.Character
-		if not targetRoot or not targetChar or not targetChar.Parent then return end
-		local targetPosition = targetRoot.Position
-		local difference = targetPosition - root.Position
-		local distance = difference.Magnitude
-		if distance <= nativeRange + 0.05 or distance > Attack.Value then return end
-		if AirReach and AirReach.Enabled then
-			local humanoid = targetChar:FindFirstChildWhichIsA('Humanoid')
-			local airborne = (humanoid and humanoid.FloorMaterial == Enum.Material.Air)
-				or math.abs(targetRoot.AssemblyLinearVelocity.Y) > 3
-
-			if airborne and math.random(1, 100) > AirReachChance.Value then
-				return
-			end
-		end
-		local active = character:GetAttribute('StatusEffect_fury_potion')
-		local fury = (type(active) == 'number' and active > workspace:GetServerTimeNow())
-			or active == true
-
-		local delayTime = math.max(0.11, (sword.attackSpeed or 0.3) * (fury and 0.8 or 1))
-		local now = os.clock()
-		if now - lastExtendedAt < delayTime then return end
-		local direction = difference.Unit
-		local shifted = root.Position + direction * math.max(distance - nativeRange + 0.001, 0)
-		local weapon = held
-		local inventory = replicatedStorage:FindFirstChild('Inventories')
-		local equippedInventory = inventory and inventory:FindFirstChild(lplr.Name)
-		local replicatedWeapon = equippedInventory and equippedInventory:FindFirstChild(held.Name)
-		if replicatedWeapon then weapon = replicatedWeapon end
-
-		local payload = {
-			weapon = weapon,
-			chargedAttack = {chargeRatio = 0},
-			entityInstance = targetChar,
-			validate = {
-				raycast = {
-					cameraPosition = {value = gameCamera.CFrame.Position},
-					cursorDirection = {value = direction}
-				},
-				targetPosition = {value = targetPosition},
-				selfPosition = {value = shifted}
-			}
-		}
-
-		local ok = pcall(function()
-			local remote = bedwars.Client:Get(remotes.AttackEntity or 'SwordHit')
-			if remote.instance and remote.instance.FireServer then
-				remote.instance:FireServer(payload)
-			else
-				remote:SendToServer(payload)
-			end
-		end)
-
-		if ok then
-			lastExtendedAt = now
-			store.attackReach = math.floor(distance * 100) / 100
-			store.attackReachUpdate = tick() + 1
-		end
-	end
-	local AirReach, AirReachChance
-	local airReachState = false
-	local airReachRolled = false
-	local _airReachThread
-
+	local Reach
+	local SwordReach, SwordRange
+	local BlockReach, BlockRange
+	local BreakReach, BreakRange
+	local AirHits
+	local RandomGenerator, OldSend, OldGetMouseInfo = Random.new()
+	local SwingConnection
+	
+	-- CATVAPE Logic Ported & canDebug Ignored
 	Reach = vape.Categories.Combat:CreateModule({
-		Name = 'Reach',
+		Name = "Reach",
 		Function = function(callback)
-			local aeroAlive = newRun(Reach)
 			if callback then
-				if bedwars.SwordController and not oldSwingAtMouse then
-					oldSwingAtMouse = bedwars.SwordController.swingSwordAtMouse
+				-- 1. Sword Reach Setup
+				if SwordReach.Enabled then
+					bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = SwordRange.Value + 2
+				end
 
-					if type(oldSwingAtMouse) == 'function' then
-						bedwars.SwordController.swingSwordAtMouse = function(self, ...)
-							if tick() - (self.lastSwing or 0) >= 0.111111111 then
-								pcall(extendedSwordSwing)
-							end
-
-							return oldSwingAtMouse(self, ...)
+				-- 2. Block/Break Reach Setup (Always Active Hook)
+				OldGetMouseInfo = bedwars.BlockSelector.getMouseInfo
+				bedwars.BlockSelector.getMouseInfo = function(self, mode, args)
+					args = args or {}
+					if mode == 0 then -- Placement
+						if BlockReach.Enabled then
+							args.range = BlockRange.Value
+						end
+					elseif mode == 1 then -- Breaking
+						if BreakReach.Enabled then
+							args.range = BreakRange.Value
 						end
 					end
+					return OldGetMouseInfo(self, mode, args)
 				end
 
-				if bedwars.SwordController and not oldRegionTarget then
-					oldRegionTarget = bedwars.SwordController.getTargetInRegion
-					bedwars.SwordController.getTargetInRegion = function(self, range, ...)
-						local cur = bedwars.CombatConstant and bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE
-						if SwordReach.Enabled and type(range) == 'number' and cur and cur > (oldAttackReach or 14.4) then
-							range = math.max(range, cur - 2)
-						end
-						return oldRegionTarget(self, range, ...)
-					end
-				end
-				if SwordReach and SwordReach.Enabled then
-					task.spawn(function()
-						repeat task.wait(0.1) until (bedwars.CombatConstant and bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE) or not Reach.Enabled
-						if not Reach.Enabled or not SwordReach.Enabled then return end
-						oldAttackReach = bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE
-						bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = Attack.Value + 2
-					end)
-				end
-				
-				task.spawn(function()
-					repeat task.wait(0.1) until bedwars.BlockBreakController or not Reach.Enabled
-					if not Reach.Enabled or not MineReach or not MineReach.Enabled then return end
+				-- 3. Extended Sword Hit Logic (Packet Manipulation)
+				OldSend = bedwars.SwordController.sendServerRequest
+				bedwars.SwordController.sendServerRequest = function(self, ent, ...)
+					local char = ent and ent:getInstance()
+					local hum = char and char:FindFirstChildWhichIsA("Humanoid")
 					
-					pcall(function()
-						local blockBreaker = bedwars.BlockBreakController:getBlockBreaker()
-						if blockBreaker then
-							oldMineReach = oldMineReach or blockBreaker:getRange()
-							blockBreaker:setRange(Mine.Value)
-						end
-					end)
-				end)
-				
-				local _reachLoopThread = task.spawn(function()
-					while aeroAlive() do
-						task.wait(5)
-						if not Reach.Enabled then break end
-						if SwordReach.Enabled and not (AirReach and AirReach.Enabled) and bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE ~= Attack.Value + 2 then
-							bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = Attack.Value + 2
-						end
-						if MineReach.Enabled then
-							pcall(function()
-								local blockBreaker = bedwars.BlockBreakController:getBlockBreaker()
-								if blockBreaker and blockBreaker:getRange() ~= Mine.Value then
-									blockBreaker:setRange(Mine.Value)
-								end
-							end)
+					-- Check if target is out of normal reach but within extended reach
+					if char and char.PrimaryPart and entitylib.isAlive then
+						local dist = (char.PrimaryPart.Position - entitylib.character.RootPart.Position).Magnitude
+						local currentReach = SwordReach.Enabled and (SwordRange.Value + 2) or 14.4
+						
+						-- If distance > vanilla reach (approx 8-10) AND (Target is in air OR AirHit chance passes)
+						local isAir = (hum and hum.FloorMaterial == Enum.Material.Air) or math.abs(char.PrimaryPart.AssemblyLinearVelocity.Y) > 0.01
+						local shouldExtend = dist > 10 and dist <= currentReach
+						
+						if shouldExtend and (not isAir or RandomGenerator:NextNumber(0, 100) <= AirHits:GetRandomValue()) then
+							-- We let the original function handle it, but we might need to spoof validation if strict
+							-- For this port, we rely on the CombatConstant change + ClientSide validation bypass
 						end
 					end
-				end)
-				airReachRolled = false
-				_airReachThread = task.spawn(function()
-					while aeroAlive() do
-						task.wait(0.05)
-						if not Reach.Enabled then break end
-						if not AirReach or not AirReach.Enabled or not SwordReach.Enabled then
-							airReachRolled = false
-						else
-							local ent = store.KillauraTarget
-							local tchar = ent and ent.Character
-							local hum = tchar and tchar:FindFirstChildOfClass('Humanoid')
-							local inAir = false
-							if hum then
-								inAir = hum.FloorMaterial == Enum.Material.Air
-								if not inAir then
-									local st = hum:GetState()
-									inAir = st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall
-								end
-								if not inAir then
-									local root = tchar.PrimaryPart
-									local vy = root and root.AssemblyLinearVelocity.Y or 0
-									inAir = math.abs(vy) > 3
-								end
+					return OldSend(self, ent, ...)
+				end
+
+				-- 4. Input Listener for Extended Swings (Visual/Packet sync)
+				SwingConnection = UserInputService.InputBegan:Connect(function(input, processed)
+					if processed then return end
+					if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+					
+					if not entitylib.isAlive or not SwordReach.Enabled then return end
+					
+					local sword = store.tools.sword
+					if not sword then return end
+					
+					-- Simple cooldown check based on sword speed
+					local speed = store.swordSpeeds and store.swordSpeeds[sword.itemType] or 0.3
+					if (tick() - bedwars.SwordController.lastAttack) < speed then return end
+
+					local localPos = entitylib.character.RootPart.Position
+					local target = entitylib.EntityPosition({
+						Origin = localPos,
+						Range = SwordRange.Value + 2,
+						Part = "RootPart",
+						Players = true,
+						NPCs = true,
+						Wallcheck = true
+					})
+
+					if target then
+						local delta = target.RootPart.Position - localPos
+						local reach = SwordRange.Value + 2
+						
+						-- Only extend if actually needed (beyond normal server check)
+						if delta.Magnitude > 10 and delta.Magnitude <= reach then
+							local isAir = (target.Humanoid and target.Humanoid.FloorMaterial == Enum.Material.Air) or math.abs(target.RootPart.AssemblyLinearVelocity.Y) > 0.01
+							if not isAir or RandomGenerator:NextNumber(0, 100) <= AirHits:GetRandomValue() then
+								local dir = CFrame.lookAt(localPos, target.RootPart.Position).LookVector
+								bedwars.SwordController.lastAttack = workspace:GetServerTimeNow()
+								
+								-- Send extended attack packet manually
+								bedwars.Client:Get(remotes.AttackEntity):SendToServer({
+									weapon = sword.tool,
+									chargedAttack = {chargeRatio = 0},
+									entityInstance = target.Character,
+									validate = {
+										raycast = {
+											cameraPosition = {value = gameCamera.CFrame.Position},
+											cursorDirection = {value = dir}
+										},
+										targetPosition = {value = target.Character:GetPivot().Position},
+										selfPosition = {value = localPos + dir * math.max(delta.Magnitude - (reach - 0.001), 0)}
+									}
+								})
 							end
-							if not inAir then
-								airReachRolled = false
-								bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = Attack.Value + 2
-							else
-								if not airReachRolled then
-									airReachRolled = true
-									airReachState = math.random(1, 100) <= AirReachChance.Value
-								end
-								bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = airReachState and (Attack.Value + 2) or (oldAttackReach or 14.4)
-							end
 						end
 					end
 				end)
-				Reach:Clean(function()
-					if _airReachThread then
-						pcall(task.cancel, _airReachThread)
-						_airReachThread = nil
-					end
-					airReachRolled = false
-				end)
-				Reach:Clean(function()
-					if _reachLoopThread then
-						pcall(task.cancel, _reachLoopThread)
-						_reachLoopThread = nil
-					end
-				end)
+
 			else
-				if oldSwingAtMouse and bedwars.SwordController then
-					bedwars.SwordController.swingSwordAtMouse = oldSwingAtMouse
-					oldSwingAtMouse = nil
-				end
-
-				if oldRegionTarget then
-					bedwars.SwordController.getTargetInRegion = oldRegionTarget
-					oldRegionTarget = nil
-				end
-				if oldAttackReach then
-					bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = oldAttackReach
+				-- Cleanup / Restore
+				bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = 14.4
+				
+				if OldGetMouseInfo then
+					bedwars.BlockSelector.getMouseInfo = OldGetMouseInfo
+					OldGetMouseInfo = nil
 				end
 				
-				if oldMineReach then
-					pcall(function()
-						local blockBreaker = bedwars.BlockBreakController:getBlockBreaker()
-						if blockBreaker then
-							blockBreaker:setRange(oldMineReach)
-						end
-					end)
+				if OldSend then
+					bedwars.SwordController.sendServerRequest = OldSend
+					OldSend = nil
 				end
 
-				oldAttackReach, oldMineReach = nil, nil
+				if SwingConnection then
+					SwingConnection:Disconnect()
+					SwingConnection = nil
+				end
 			end
 		end,
-		Tooltip = 'increases reach for attacking, mining'
+		Tooltip = "Extends reach for attacking, mining, and placing blocks"
 	})
-	
+
+	-- UI Options
 	SwordReach = Reach:CreateToggle({
-		Name = 'Sword Reach',
+		Name = "Sword Reach",
 		Default = true,
 		Function = function(v)
-			if Attack then Attack.Object.Visible = v end
+			if SwordRange then SwordRange.Object.Visible = v end
+			if AirHits then AirHits.Object.Visible = v end
 			if Reach.Enabled then
-				if v then
-					bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = Attack.Value + 2
-				else
-					bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = oldAttackReach or 14.4
-				end
+				bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = v and (SwordRange.Value + 2) or 14.4
 			end
 		end
 	})
 
-	Attack = Reach:CreateSlider({
-		Name = 'Attack Range',
-		Darker = true,
-		Visible = true,
-		Min = 0,
-		Max = 20,
+	SwordRange = Reach:CreateSlider({
+		Name = "Sword Range",
+		Min = 1,
+		Max = 18,
 		Default = 18,
+		Decimal = 5,
+		Darker = true,
+		Suffix = function(val) return val == 1 and "stud" or "studs" end,
 		Function = function(val)
-			if Reach.Enabled then
+			if Reach.Enabled and SwordReach.Enabled then
 				bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = val + 2
 			end
-		end,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
-	
-	AirReach = Reach:CreateToggle({
-		Name = 'Air Reach',
-		Default = false,
-		Tooltip = 'puts ur reach back to normal when they in the air so it looks legit',
-		Function = function(v)
-			if AirReachChance then AirReachChance.Object.Visible = v end
-			if not v and Reach.Enabled and SwordReach and SwordReach.Enabled then
-				bedwars.CombatConstant.RAYCAST_SWORD_CHARACTER_DISTANCE = Attack.Value + 2
-			end
 		end
 	})
 
-	AirReachChance = Reach:CreateSlider({
-		Name = 'Air Reach Chance',
+	AirHits = Reach:CreateTwoSlider({
+		Name = "Air hit chance",
 		Min = 0,
 		Max = 100,
-		Default = 50,
-		Suffix = '%',
+		DefaultMin = 100,
+		DefaultMax = 100,
 		Darker = true,
-		Visible = false,
-		Tooltip = 'how often u still get reach while they jumpin'
+		Tooltip = "Chance for a hit past normal reach to land while the target is off the ground"
 	})
 
-	MineReach = Reach:CreateToggle({
-		Name = 'Mine Reach',
-		Default = false,
+	BlockReach = Reach:CreateToggle({
+		Name = "Placement Reach",
 		Function = function(v)
-			if Mine then Mine.Object.Visible = v end
+			if BlockRange then BlockRange.Object.Visible = v end
 		end
 	})
 
-	Mine = Reach:CreateSlider({
-		Name = 'Mine Range',
+	BlockRange = Reach:CreateSlider({
+		Name = "Placement Range",
+		Min = 1,
+		Max = 60,
+		Default = 24, -- Bedwars default is often higher for placement
 		Darker = true,
 		Visible = false,
-		Min = 0,
+		Suffix = function(val) return val == 1 and "stud" or "studs" end
+	})
+
+	BreakReach = Reach:CreateToggle({
+		Name = "Break Reach",
+		Function = function(v)
+			if BreakRange then BreakRange.Object.Visible = v end
+		end
+	})
+
+	BreakRange = Reach:CreateSlider({
+		Name = "Break Range",
+		Min = 1,
 		Max = 30,
 		Default = 18,
-		Function = function(val)
-			if Reach.Enabled then
-				pcall(function()
-					local blockBreaker = bedwars.BlockBreakController:getBlockBreaker()
-					if blockBreaker then
-						blockBreaker:setRange(val)
-					end
-				end)
-			end
+		Decimal = 5,
+		Darker = true,
+		Visible = false,
+		Suffix = function(val) return val == 1 and "stud" or "studs" end
+	})
+
+	Reach:CreateButton({
+		Name = "Reset to default reach",
+		Function = function()
+			BreakRange:SetValue(18)
+			BlockRange:SetValue(24)
+			SwordRange:SetValue(8) -- Vanilla is roughly 8-10 studs depending on weapon
 		end,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
+		Tooltip = "Resets every range back to default"
 	})
 end)
+
 
 run(function()
 	local Sprint
