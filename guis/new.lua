@@ -5812,6 +5812,12 @@ mainapi:CreateCategory({
 })
 
 mainapi:CreateCategory({
+	Name = 'Legit',
+	Icon = getcustomasset('newvape/assets/new/utilityicon.png'),
+	Size = UDim2.fromOffset(15, 14)
+})
+
+mainapi:CreateCategory({
 	Name = 'Rage',
 	Icon = getcustomasset('newvape/assets/new/utilityicon.png'),
 	Size = UDim2.fromOffset(15, 14)
