@@ -23707,182 +23707,164 @@ run(function()
 end)
 
 run(function()
-	local AutoGingerbread
-	local Range, Delay, PlaceDelay
-	local Break, Place, Jump, Switch, OwnOnly, SuccessfulOnly, KitCheck
-	local Old, Hooked
-	local NextPlace = 0
+    local AutoGingerbread
+    local Range, Delay, PlaceDelay
+    local Break, Place, Jump, Switch, OwnOnly, SuccessfulOnly, KitCheck
+    local OldAttemptLaunch, HookedController
+    local NextPlace = 0
+    
+    -- [Helper] キットチェック用 (新世代向け)
+    local function hasGingerbreadKit()
+        if not KitCheck.Enabled then return true end
+        local raw = playersService.LocalPlayer:GetAttribute('PlayingAsKits')
+        if type(raw) == 'string' and raw:find('gingerbread_man', 1, true) then
+            return true
+        end
+        return false
+    end
 
-	-- CATVAPE の CanPlace() 相当（HIYOKOVAPE に存在しないので自作）
-	local function canPlaceNow()
-		local placer = bedwars.BlockPlacementController
-		if placer and placer.disabled then return false end
-		local casting = lplr:GetAttribute('IsCasting')
-		if casting and casting ~= 0 and casting ~= '' and casting ~= false then return false end
-		if lplr:GetAttribute('DenyBlockPlace') then return false end
-		return true
-	end
+    -- [Helper] 設置CPS取得 (新世代の定数参照)
+    local function getPlaceCPS()
+        local cps = bedwars.SharedConstants and bedwars.SharedConstants.BLOCK_PLACE_CPS
+        return (type(cps) == 'number' and cps > 0) and cps or 12
+    end
 
-	local function placeCPS()
-		local sc = bedwars.SharedConstants
-		local cps = sc and sc.BLOCK_PLACE_CPS
-		if type(cps) ~= 'number' or cps <= 0 then cps = 12 end
-		return cps
-	end
+    -- [Helper] 設置可能か簡易チェック
+    local function canPlace()
+        if lplr:GetAttribute('DenyBlockPlace') then return false end
+        local casting = lplr:GetAttribute('IsCasting')
+        if casting and casting ~= false and casting ~= 0 and casting ~= '' then return false end
+        return true
+    end
 
-	local function kitOk()
-		return (not KitCheck.Enabled) or store.hasKit('gingerbread_man')
-	end
+    AutoGingerbread = vape.Categories.Kits:CreateModule({
+        Name = 'AutoGingerbread',
+        Function = function(callback)
+            if callback then
+                NextPlace = 0
+                
+                -- 1. 自動設置ループ
+                task.spawn(function()
+                    while AutoGingerbread.Enabled do
+                        if Place.Enabled and entitylib.isAlive and hasGingerbreadKit() and canPlace() then
+                            if tick() >= NextPlace and getItem('gumdrop_bounce_pad') then
+                                local root = entitylib.character.RootPart
+                                local pos = roundPos(root.Position - Vector3.new(0, entitylib.character.HipHeight + 1.5, 0))
+                                
+                                if not getPlacedBlock(pos) then
+                                    NextPlace = tick() + math.max(PlaceDelay.Value, 1 / getPlaceCPS())
+                                    pcall(bedwars.placeBlock, pos, 'gumdrop_bounce_pad')
+                                end
+                            end
+                        end
+                        task.wait(0.03)
+                    end
+                end)
 
-	AutoGingerbread = vape.Categories.Kits:CreateModule({
-		Name = 'AutoGingerbreadMan',
-		Function = function(callback)
-			if callback then
-				NextPlace = 0
+                -- 2. LaunchPadController フック (破壊・ジャンプ用)
+                task.spawn(function()
+                    local deadline = os.clock() + 60
+                    while AutoGingerbread.Enabled and not HookedController do
+                        local ctrl = bedwars.LaunchPadController
+                        if ctrl and type(ctrl.attemptLaunch) == 'function' then
+                            OldAttemptLaunch = ctrl.attemptLaunch
+                            HookedController = ctrl
+                            
+                            ctrl.attemptLaunch = function(self, block, ...)
+                                local lastLaunch = self and self.lastLaunch or 0
+                                local ok, a, b, c = pcall(OldAttemptLaunch, self, block, ...)
+                                
+                                -- 発射成功判定
+                                local launched = (not SuccessfulOnly.Enabled) or 
+                                    (self and self.lastLaunch and self.lastLaunch ~= lastLaunch)
+                                
+                                if launched and entitylib.isAlive and hasGingerbreadKit() then
+                                    -- ジャンプ
+                                    if Jump.Enabled then
+                                        pcall(function()
+                                            entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+                                        end)
+                                    end
+                                    
+                                    -- ブロック破壊
+                                    if Break.Enabled and typeof(block) == 'Instance' and block:IsA('BasePart') then
+                                        if (not OwnOnly.Enabled or block:GetAttribute('PlacedByUserId') == lplr.UserId) 
+                                           and (block.Position - entitylib.character.RootPart.Position).Magnitude <= Range.Value then
+                                           
+                                            task.delay(Delay.Value, function()
+                                                if not AutoGingerbread.Enabled or not block.Parent then return end
+                                                
+                                                -- ツール切り替え
+                                                if Switch.Enabled then
+                                                    pcall(function()
+                                                        local meta = bedwars.ItemMeta[block.Name]
+                                                        local breakType = meta and meta.block and meta.block.breakType
+                                                        local tool = (breakType and store.tools[breakType]) or store.tools.sword
+                                                        if tool then
+                                                            local slot = getHotbar(tool.tool)
+                                                            if slot then hotbarSwitch(slot) else switchItem(tool.tool) end
+                                                        end
+                                                    end)
+                                                end
+                                                
+                                                pcall(bedwars.breakBlock, block, false, nil, nil, Switch.Enabled)
+                                            end)
+                                        end
+                                    end
+                                end
+                                
+                                return a, b, c
+                            end
+                            break
+                        end
+                        if os.clock() > deadline then break end
+                        task.wait(0.25)
+                    end
+                end)
+            else
+                -- クリーンアップ
+                if HookedController and OldAttemptLaunch then
+                    pcall(function() HookedController.attemptLaunch = OldAttemptLaunch end)
+                end
+                HookedController, OldAttemptLaunch = nil, nil
+            end
+        end,
+        Tooltip = 'Automatically places and breaks Gingerbread Man launch pads'
+    })
 
-				AutoGingerbread:Clean(runService.Heartbeat:Connect(function()
-					if not Place.Enabled then return end
-					if not entitylib.isAlive then return end
-					if not kitOk() then return end
-					if tick() < NextPlace then return end
-					if not getItem('gumdrop_bounce_pad') then return end
-					if not canPlaceNow() then return end
-
-					local char = entitylib.character
-					local pos = roundPos(char.RootPart.Position - Vector3.new(0, char.HipHeight + 1.5, 0))
-					if getPlacedBlock(pos) then return end
-
-					NextPlace = tick() + math.max(PlaceDelay.Value, 1 / placeCPS())
-					pcall(bedwars.placeBlock, pos, 'gumdrop_bounce_pad')
-				end))
-
-				Hooked = false
-				local session = {}
-				AutoGingerbread.Session = session
-
-				task.spawn(function()
-					local deadline = os.clock() + 60
-					while AutoGingerbread.Enabled and AutoGingerbread.Session == session do
-						local ctrl = bedwars.LaunchPadController
-						if ctrl and type(ctrl.attemptLaunch) == 'function' then
-							Old = ctrl.attemptLaunch
-							Hooked = ctrl
-
-							ctrl.attemptLaunch = function(self, block, ...)
-								local lastLaunch = self and self.lastLaunch or 0
-								local ok, a, b, c = pcall(Old, self, block, ...)
-								if not ok then return nil end
-
-								local launched = (not SuccessfulOnly.Enabled)
-									or (self and self.lastLaunch and self.lastLaunch ~= lastLaunch)
-
-								if launched then
-									if Break.Enabled and entitylib.isAlive and kitOk()
-										and typeof(block) == 'Instance' and block:IsA('BasePart')
-										and (not OwnOnly.Enabled or block:GetAttribute('PlacedByUserId') == lplr.UserId)
-										and (block.Position - entitylib.character.RootPart.Position).Magnitude <= Range.Value then
-
-										task.delay(Delay.Value, function()
-											if not AutoGingerbread.Enabled then return end
-											if not block.Parent then return end
-											if Switch.Enabled then
-												pcall(function()
-													local meta = itemMeta(block.Name)
-													local breakType = meta and meta.block and meta.block.breakType
-													local tool = (breakType and store.tools[breakType]) or store.tools.sword
-													if not tool then return end
-													local slot = getHotbar(tool.tool)
-													if slot then
-														hotbarSwitch(slot)
-													else
-														switchItem(tool.tool)
-													end
-												end)
-											end
-											pcall(bedwars.breakBlock, block, false, nil, nil, Switch.Enabled)
-										end)
-									end
-
-									if Jump.Enabled and entitylib.isAlive and kitOk() then
-										pcall(function()
-											entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-										end)
-									end
-								end
-
-								return a, b, c
-							end
-							break
-						end
-						if os.clock() > deadline then break end
-						task.wait(0.25)
-					end
-				end)
-
-				AutoGingerbread:Clean(function()
-					if Hooked and Old then
-						pcall(function() Hooked.attemptLaunch = Old end)
-					end
-					Hooked, Old = nil, nil
-				end)
-			else
-				AutoGingerbread.Session = nil
-				if Hooked and Old then
-					pcall(function() Hooked.attemptLaunch = Old end)
-				end
-				Hooked, Old = nil, nil
-			end
-		end,
-		Tooltip = 'Automatically handles Gingerbread Man launch pads.'
-	})
-
-	Place = AutoGingerbread:CreateToggle({
-		Name = 'Place pads',
-		Function = function(callback)
-			if PlaceDelay and PlaceDelay.Object then
-				PlaceDelay.Object.Visible = callback
-			end
-		end,
-		Default = true,
-		Tooltip = 'Drops a bounce pad into the cell below you whenever it is empty, so a jump lands you straight back onto one'
-	})
-
-	PlaceDelay = AutoGingerbread:CreateSlider({
-		Name = 'Place delay',
-		Min = 0, Max = 1, Default = 0, Decimal = 100, Darker = true,
-		Suffix = function(val) return val == 1 and 'sec' or 'secs' end
-	})
-
-	Break = AutoGingerbread:CreateToggle({
-		Name = 'Break launch pad',
-		Function = function(callback)
-			if Range then
-				Range.Object.Visible = callback
-				Delay.Object.Visible = callback
-				Switch.Object.Visible = callback
-				OwnOnly.Object.Visible = callback
-			end
-		end,
-		Default = true
-	})
-
-	Jump = AutoGingerbread:CreateToggle({Name = 'Jump after launch'})
-	Switch = AutoGingerbread:CreateToggle({Name = 'Legit switch', Darker = true})
-	OwnOnly = AutoGingerbread:CreateToggle({Name = 'Own pads only', Default = true, Darker = true})
-	SuccessfulOnly = AutoGingerbread:CreateToggle({Name = 'Successful launch only', Default = true})
-
-	Range = AutoGingerbread:CreateSlider({
-		Name = 'Range', Min = 1, Max = 30, Default = 30, Darker = true,
-		Suffix = function(val) return val <= 1 and 'stud' or 'studs' end
-	})
-
-	Delay = AutoGingerbread:CreateSlider({
-		Name = 'Break delay', Min = 0, Max = 1, Default = 0.05, Decimal = 100, Darker = true,
-		Suffix = function(val) return val == 1 and 'sec' or 'secs' end
-	})
-
-	KitCheck = AutoGingerbread:CreateToggle({
-		Name = 'Kit check', Default = true,
-		Tooltip = 'Only runs while you are using the Gingerbread Man kit'
-	})
+    -- UI Options
+    Place = AutoGingerbread:CreateToggle({
+        Name = 'Place pads',
+        Default = true,
+        Function = function(v) if PlaceDelay then PlaceDelay.Object.Visible = v end end
+    })
+    PlaceDelay = AutoGingerbread:CreateSlider({
+        Name = 'Place delay', Min = 0, Max = 1, Default = 0, Decimal = 100, Darker = true,
+        Suffix = function(v) return v == 1 and 'sec' or 'secs' end
+    })
+    
+    Break = AutoGingerbread:CreateToggle({
+        Name = 'Break launch pad',
+        Default = true,
+        Function = function(v)
+            if Range then Range.Object.Visible = v end
+            if Delay then Delay.Object.Visible = v end
+            if Switch then Switch.Object.Visible = v end
+            if OwnOnly then OwnOnly.Object.Visible = v end
+        end
+    })
+    Range = AutoGingerbread:CreateSlider({
+        Name = 'Range', Min = 1, Max = 30, Default = 30, Darker = true,
+        Suffix = function(v) return v <= 1 and 'stud' or 'studs' end
+    })
+    Delay = AutoGingerbread:CreateSlider({
+        Name = 'Break delay', Min = 0, Max = 1, Default = 0.05, Decimal = 100, Darker = true,
+        Suffix = function(v) return v == 1 and 'sec' or 'secs' end
+    })
+    Switch = AutoGingerbread:CreateToggle({Name = 'Legit switch', Darker = true})
+    OwnOnly = AutoGingerbread:CreateToggle({Name = 'Own pads only', Default = true, Darker = true})
+    
+    Jump = AutoGingerbread:CreateToggle({Name = 'Jump after launch'})
+    SuccessfulOnly = AutoGingerbread:CreateToggle({Name = 'Successful launch only', Default = true})
+    KitCheck = AutoGingerbread:CreateToggle({Name = 'Kit check', Default = true})
 end)
