@@ -24292,7 +24292,7 @@ end
 	end
 
 	local function heldSword()
-		local item = store.hand and store.hand.itemType
+		local item = store.hand and store.hand.tool and store.hand.tool.Name
 		local meta = item and bedwars.ItemMeta[item]
 		return meta and meta.sword and item or nil
 	end
@@ -24327,7 +24327,8 @@ end
 				lastItem = nil
 				return
 			end
-			local sync = bedwars.SyncEvents and bedwars.SyncEvents.SwordSwing
+			local syncEvents = bedwars.ClientSyncEvents or bedwars.SyncEvents
+			local sync = syncEvents and syncEvents.SwordSwing
 			if not sync then
 				notif('HitregAdjuster', 'Sword swing events are unavailable.', 5, 'warning')
 				HitregAdjuster:Toggle()
@@ -24350,8 +24351,8 @@ end
 				original = nil
 			end)
 			HitregAdjuster:Clean(function()
-				if firstConnection then firstConnection:Destroy(); firstConnection = nil end
-				if restoreConnection then restoreConnection:Destroy(); restoreConnection = nil end
+				if firstConnection then pcall(function() firstConnection:Destroy() end); firstConnection = nil end
+				if restoreConnection then pcall(function() restoreConnection:Destroy() end); restoreConnection = nil end
 			end)
 		end,
 		Tooltip = 'Sets how many hits your own sword swings land every 10 seconds, remembered per item'
