@@ -5372,28 +5372,47 @@ run(function()
 				end
 
 				local tracked, lastHit = 0, 0
+				local restoring = false
 
 				NoFall:Clean(runService.PostSimulation:Connect(function()
+					if restoring then return end
 					if entitylib.isAlive and store.matchState == 1
 						and not store.cannonFlight and not store.infinitefly then
 						local root = entitylib.character.RootPart
+						local hum = entitylib.character.Humanoid
+						if not root or not hum then
+							tracked = 0
+							return
+						end
+
 						local velocity = root.AssemblyLinearVelocity
 
 						if tracked < -(45 + (Damage.Value * 0.75)) then
-							local cushion = Vector3.new(0, 2.5, 0)
-							root.AssemblyLinearVelocity = cushion
-							entitylib.character.Humanoid:ChangeState(Enum.HumanoidStateType.Landed)
+							restoring = true
+							local savedY = velocity.Y
+
+							-- 水平速度を維持したまま一瞬だけ上向きにしてLanded判定を通す
+							root.AssemblyLinearVelocity = Vector3.new(velocity.X, 2.5, velocity.Z)
+							hum:ChangeState(Enum.HumanoidStateType.Landed)
+
 							runService.PreRender:Wait()
-							if root.AssemblyLinearVelocity == cushion then
-								root.AssemblyLinearVelocity = velocity
+
+							-- FaceTarget等でCFrame/X,Zが変わっても、現在のX,Zを保ったままYの落下速度を確実に復元する
+							if NoFall.Enabled and root.Parent then
+								local cur = root.AssemblyLinearVelocity
+								if cur.Y > savedY and cur.Y <= 5 then
+									root.AssemblyLinearVelocity = Vector3.new(cur.X, savedY, cur.Z)
+								end
 							end
+
 							if os.clock() - lastHit >= 0.1 then
 								fireGround(Vector3.new(0, tracked, 0))
 								lastHit = os.clock()
 							end
+							restoring = false
 						end
 
-						tracked = velocity.Y
+						tracked = root.AssemblyLinearVelocity.Y
 					else
 						tracked = 0
 					end
