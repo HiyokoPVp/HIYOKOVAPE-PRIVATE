@@ -23869,3 +23869,446 @@ run(function()
     KitCheck = AutoGingerbread:CreateToggle({Name = 'Kit check', Default = true})
 end)
 
+run(function()
+	local NewHitFix
+	local WallCheckStrongness
+	local FixFallbackRange
+	local FallbackRange
+	local IgnoreBodies
+
+	local oldCanSee
+	local oldSwingAtMouse
+	local oldSwingInRegion
+	local taggedParts = {}
+	local bodyConnections = {}
+
+	local function clampStrength()
+		return math.clamp((WallCheckStrongness and WallCheckStrongness.Value) or 10, 0, 10)
+	end
+
+	local function getFallbackRange()
+		return (FallbackRange and FallbackRange.Value) or 14.4
+	end
+
+	local function isEnemyEntity(ent)
+		if not ent or not ent.Character then return false end
+		if ent.Player == lplr then return false end
+		if ent.Character == lplr.Character then return false end
+		if ent.Targetable == false then return false end
+
+		if ent.Player then
+			local myTeam = lplr:GetAttribute('Team')
+			local theirTeam = ent.Player:GetAttribute('Team')
+			if myTeam ~= nil and theirTeam ~= nil and myTeam == theirTeam then
+				return false
+			end
+		else
+			local myTeam = lplr:GetAttribute('Team')
+			local npcTeam = ent.Character:GetAttribute('Team')
+			if myTeam ~= nil and npcTeam ~= nil and myTeam == npcTeam then
+				return false
+			end
+		end
+
+		return true
+	end
+
+	local function tagPart(part, on)
+		if not part or not part:IsA('BasePart') then return end
+
+		if on then
+			if not taggedParts[part] then
+				taggedParts[part] = true
+				pcall(function()
+					collectionService:AddTag(part, 'DontBlockSwordRaycast')
+				end)
+			end
+		else
+			if taggedParts[part] then
+				taggedParts[part] = nil
+				pcall(function()
+					collectionService:RemoveTag(part, 'DontBlockSwordRaycast')
+				end)
+			end
+		end
+	end
+
+	local function applyBodyIgnore(char, on)
+		if not char or char == lplr.Character then return end
+
+		for _, d in char:GetDescendants() do
+			tagPart(d, on)
+		end
+
+		if on then
+			if not bodyConnections[char] then
+				bodyConnections[char] = char.DescendantAdded:Connect(function(d)
+					if NewHitFix.Enabled and IgnoreBodies and IgnoreBodies.Enabled then
+						tagPart(d, true)
+					end
+				end)
+			end
+		else
+			if bodyConnections[char] then
+				bodyConnections[char]:Disconnect()
+				bodyConnections[char] = nil
+			end
+		end
+	end
+
+	local function refreshBodyIgnore(on)
+		for _, ent in entitylib.List do
+			if isEnemyEntity(ent) then
+				applyBodyIgnore(ent.Character, on)
+			end
+		end
+
+		if not on then
+			for char, conn in bodyConnections do
+				conn:Disconnect()
+				bodyConnections[char] = nil
+			end
+
+			for part in taggedParts do
+				if part.Parent then
+					pcall(function()
+						collectionService:RemoveTag(part, 'DontBlockSwordRaycast')
+					end)
+				end
+			end
+
+			table.clear(taggedParts)
+		end
+	end
+
+	local function getRoot(inst)
+		if not inst then return nil end
+
+		local model = inst:IsA('Model') and inst or inst:FindFirstAncestorOfClass('Model')
+		if model then
+			if model.PrimaryPart then
+				return model.PrimaryPart
+			end
+
+			local root = model:FindFirstChild('HumanoidRootPart')
+			if root and root:IsA('BasePart') then
+				return root
+			end
+		end
+
+		if inst:IsA('BasePart') then
+			return inst
+		end
+
+		return nil
+	end
+
+	local function raycastMap(origin, direction, ignoreList)
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = ignoreList or {}
+		params.IgnoreWater = true
+
+		return workspace:Raycast(origin, direction, params)
+	end
+
+	local function findClearPoint(selfChar, targetChar, targetRoot, strength)
+		if not selfChar or not targetChar or not targetRoot then
+			return nil
+		end
+
+		local selfRoot = selfChar.PrimaryPart or selfChar:FindFirstChild('HumanoidRootPart')
+		if not selfRoot then return nil end
+
+		local ignore = {selfChar, targetChar}
+
+		for _, v in collectionService:GetTagged('DontBlockSwordRaycast') do
+			table.insert(ignore, v)
+		end
+
+		local targetPos = targetRoot.Position
+		local selfPos = selfRoot.Position
+
+		local head = targetChar:FindFirstChild('Head')
+		local upper = targetChar:FindFirstChild('UpperTorso') or targetChar:FindFirstChild('Torso')
+		local lower = targetChar:FindFirstChild('LowerTorso')
+
+		local points = {
+			targetPos,
+			targetPos + Vector3.new(0, 1.2, 0),
+			targetPos + Vector3.new(0, 2.2, 0),
+			targetPos + Vector3.new(0, -1.2, 0),
+			head and head.Position,
+			upper and upper.Position,
+			lower and lower.Position,
+		}
+
+		local flatToTarget = (targetPos - selfPos) * Vector3.new(1, 0, 1)
+		local side = Vector3.new(1, 0, 0)
+
+		if flatToTarget.Magnitude > 0.01 then
+			local forward = flatToTarget.Unit
+			side = Vector3.new(-forward.Z, 0, forward.X)
+		end
+
+		-- strength低いほど広めに露出点を探す
+		local spread = math.clamp((10 - strength) / 10, 0, 1)
+		local sideOffset = 0.25 + spread * 1.6
+		local verticalOffset = 0.25 + spread * 1.4
+
+		for _, sx in {-sideOffset, sideOffset} do
+			for _, sy in {-verticalOffset, 0, verticalOffset} do
+				table.insert(points, targetPos + side * sx + Vector3.new(0, sy, 0))
+			end
+		end
+
+		for _, point in points do
+			if typeof(point) == 'Vector3' then
+				local dir = point - selfPos
+				if dir.Magnitude > 0.05 then
+					local hit = raycastMap(selfPos, dir, ignore)
+					if not hit then
+						return point
+					end
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local function getHitDepth(origin, targetPos, targetChar, selfChar)
+		local dir = targetPos - origin
+		if dir.Magnitude <= 0.05 then
+			return 0
+		end
+
+		local ignore = {selfChar}
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = ignore
+		params.IgnoreWater = true
+
+		local hit = workspace:Raycast(origin, dir, params)
+		if not hit then
+			return 0
+		end
+
+		if hit.Instance:IsDescendantOf(targetChar) then
+			return 0
+		end
+
+		-- どれくらい壁の奥にターゲットがいるか
+		return math.max((targetPos - hit.Position).Magnitude, 0)
+	end
+
+	local function allowedByStrength(selfChar, targetChar, targetRoot)
+		local strength = clampStrength()
+
+		if strength <= 0 then
+			return true
+		end
+
+		if strength >= 10 then
+			return false -- oldCanSeeに任せる
+		end
+
+		local selfRoot = selfChar and (selfChar.PrimaryPart or selfChar:FindFirstChild('HumanoidRootPart'))
+		if not selfRoot or not targetRoot then
+			return false
+		end
+
+		local clearPoint = findClearPoint(selfChar, targetChar, targetRoot, strength)
+		if clearPoint then
+			return true
+		end
+
+		-- 壁から少し出てる/浅い壁だけ許可
+		-- 0に近いほど深く通る。10に近いほどほぼ通らない。
+		local maxDepth = ((10 - strength) / 10) ^ 2 * 8
+
+		local origins = {
+			selfRoot.Position,
+			selfRoot.Position + Vector3.new(0, 1.5, 0),
+			gameCamera and gameCamera.CFrame.Position,
+		}
+
+		for _, origin in origins do
+			if typeof(origin) == 'Vector3' then
+				local depth = getHitDepth(origin, targetRoot.Position, targetChar, selfChar)
+				if depth <= maxDepth then
+					return true
+				end
+			end
+		end
+
+		return false
+	end
+
+	local function wrappedCanSee(self, entity, ...)
+		if not NewHitFix.Enabled then
+			return oldCanSee(self, entity, ...)
+		end
+
+		local strength = clampStrength()
+
+		if strength >= 10 then
+			return oldCanSee(self, entity, ...)
+		end
+
+		local targetChar = entity and entity.getInstance and entity:getInstance()
+		if typeof(targetChar) ~= 'Instance' then
+			return oldCanSee(self, entity, ...)
+		end
+
+		local targetRoot = getRoot(targetChar)
+		local selfChar = lplr.Character
+
+		if allowedByStrength(selfChar, targetChar, targetRoot) then
+			return true
+		end
+
+		return oldCanSee(self, entity, ...)
+	end
+
+	local function wrappedSwingInRegion(self, range, ...)
+		if NewHitFix.Enabled and FixFallbackRange and FixFallbackRange.Enabled then
+			-- AutoClickerが chargeTime 0.39 を range として渡してくる問題を修正
+			if type(range) ~= 'number' or range < 3 then
+				range = getFallbackRange()
+			end
+		end
+
+		return oldSwingInRegion(self, range, ...)
+	end
+
+	local function wrappedSwingAtMouse(self, chargeTime, ...)
+		if not NewHitFix.Enabled or not FixFallbackRange or not FixFallbackRange.Enabled then
+			return oldSwingAtMouse(self, chargeTime, ...)
+		end
+
+		local sc = bedwars.SwordController
+		local beforeAttack = sc.lastAttack
+		local beforeSwing = sc.lastSwing
+
+		local result = oldSwingAtMouse(self, chargeTime, ...)
+
+		-- 何も当たってない時だけ、正しいrangeでregion swingし直す
+		if sc.lastAttack == beforeAttack then
+			return oldSwingInRegion(self, getFallbackRange(), chargeTime)
+		end
+
+		return result
+	end
+
+	NewHitFix = vape.Categories.Legit:CreateModule({
+		Name = 'NewHitFix',
+		Function = function(callback)
+			local sc = bedwars.SwordController
+			if not sc then return end
+
+			if callback then
+				oldCanSee = sc.canSee
+				oldSwingAtMouse = sc.swingSwordAtMouse
+				oldSwingInRegion = sc.swingSwordInRegion
+
+				sc.canSee = wrappedCanSee
+				sc.swingSwordAtMouse = wrappedSwingAtMouse
+				sc.swingSwordInRegion = wrappedSwingInRegion
+
+				if IgnoreBodies and IgnoreBodies.Enabled then
+					refreshBodyIgnore(true)
+
+					NewHitFix:Clean(entitylib.Events.EntityAdded:Connect(function(ent)
+						task.wait(0.15)
+						if NewHitFix.Enabled and IgnoreBodies and IgnoreBodies.Enabled and isEnemyEntity(ent) then
+							applyBodyIgnore(ent.Character, true)
+						end
+					end))
+
+					NewHitFix:Clean(entitylib.Events.EntityRemoved:Connect(function(ent)
+						if ent.Character then
+							applyBodyIgnore(ent.Character, false)
+						end
+					end))
+				end
+			else
+				if oldCanSee then
+					sc.canSee = oldCanSee
+				end
+
+				if oldSwingAtMouse then
+					sc.swingSwordAtMouse = oldSwingAtMouse
+				end
+
+				if oldSwingInRegion then
+					sc.swingSwordInRegion = oldSwingInRegion
+				end
+
+				oldCanSee = nil
+				oldSwingAtMouse = nil
+				oldSwingInRegion = nil
+
+				refreshBodyIgnore(false)
+			end
+		end,
+		Tooltip = 'new hitfix with adjustable wallcheck strength'
+	})
+
+	WallCheckStrongness = NewHitFix:CreateSlider({
+		Name = 'WallCheckStrongness',
+		Min = 0,
+		Max = 10,
+		Default = 10,
+		Decimal = 1,
+		Suffix = function(v)
+			return tostring(v)
+		end,
+		Tooltip = '0 = wallbang, 10 = normal wallcheck, 5-7 = only shallow cover / small gaps'
+	})
+
+	FixFallbackRange = NewHitFix:CreateToggle({
+		Name = 'Fix fallback range',
+		Default = true,
+		Tooltip = 'fixes AutoClicker passing 0.39 as region range',
+		Function = function(v)
+			if FallbackRange and FallbackRange.Object then
+				FallbackRange.Object.Visible = v
+			end
+		end
+	})
+
+	FallbackRange = NewHitFix:CreateSlider({
+		Name = 'Fallback range',
+		Min = 3,
+		Max = 22,
+		Default = 14.4,
+		Decimal = 10,
+		Darker = true,
+		Suffix = function(v)
+			return v == 1 and 'stud' or 'studs'
+		end
+	})
+
+	IgnoreBodies = NewHitFix:CreateToggle({
+		Name = 'Ignore bodies',
+		Default = false,
+		Tooltip = 'enemy bodies wont block sword rays',
+		Function = function(v)
+			if NewHitFix.Enabled then
+				refreshBodyIgnore(v)
+			end
+		end
+	})
+
+	vape:Clean(function()
+		local sc = bedwars.SwordController
+		if sc then
+			if oldCanSee then sc.canSee = oldCanSee end
+			if oldSwingAtMouse then sc.swingSwordAtMouse = oldSwingAtMouse end
+			if oldSwingInRegion then sc.swingSwordInRegion = oldSwingInRegion end
+		end
+
+		refreshBodyIgnore(false)
+	end)
+end)
