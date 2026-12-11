@@ -23872,22 +23872,14 @@ end)
 run(function()
 	local NewHitFix
 	local WallCheckStrongness
-	local FixFallbackRange
-	local FallbackRange
 	local IgnoreBodies
 
 	local oldCanSee
-	local oldSwingAtMouse
-	local oldSwingInRegion
 	local taggedParts = {}
 	local bodyConnections = {}
 
 	local function clampStrength()
 		return math.clamp((WallCheckStrongness and WallCheckStrongness.Value) or 10, 0, 10)
-	end
-
-	local function getFallbackRange()
-		return (FallbackRange and FallbackRange.Value) or 14.4
 	end
 
 	local function isEnemyEntity(ent)
@@ -24051,7 +24043,6 @@ run(function()
 			side = Vector3.new(-forward.Z, 0, forward.X)
 		end
 
-		-- strength低いほど広めに露出点を探す
 		local spread = math.clamp((10 - strength) / 10, 0, 1)
 		local sideOffset = 0.25 + spread * 1.6
 		local verticalOffset = 0.25 + spread * 1.4
@@ -24098,7 +24089,6 @@ run(function()
 			return 0
 		end
 
-		-- どれくらい壁の奥にターゲットがいるか
 		return math.max((targetPos - hit.Position).Magnitude, 0)
 	end
 
@@ -24110,7 +24100,7 @@ run(function()
 		end
 
 		if strength >= 10 then
-			return false -- oldCanSeeに任せる
+			return false
 		end
 
 		local selfRoot = selfChar and (selfChar.PrimaryPart or selfChar:FindFirstChild('HumanoidRootPart'))
@@ -24123,8 +24113,6 @@ run(function()
 			return true
 		end
 
-		-- 壁から少し出てる/浅い壁だけ許可
-		-- 0に近いほど深く通る。10に近いほどほぼ通らない。
 		local maxDepth = ((10 - strength) / 10) ^ 2 * 8
 
 		local origins = {
@@ -24171,36 +24159,6 @@ run(function()
 		return oldCanSee(self, entity, ...)
 	end
 
-	local function wrappedSwingInRegion(self, range, ...)
-		if NewHitFix.Enabled and FixFallbackRange and FixFallbackRange.Enabled then
-			-- AutoClickerが chargeTime 0.39 を range として渡してくる問題を修正
-			if type(range) ~= 'number' or range < 3 then
-				range = getFallbackRange()
-			end
-		end
-
-		return oldSwingInRegion(self, range, ...)
-	end
-
-	local function wrappedSwingAtMouse(self, chargeTime, ...)
-		if not NewHitFix.Enabled or not FixFallbackRange or not FixFallbackRange.Enabled then
-			return oldSwingAtMouse(self, chargeTime, ...)
-		end
-
-		local sc = bedwars.SwordController
-		local beforeAttack = sc.lastAttack
-		local beforeSwing = sc.lastSwing
-
-		local result = oldSwingAtMouse(self, chargeTime, ...)
-
-		-- 何も当たってない時だけ、正しいrangeでregion swingし直す
-		if sc.lastAttack == beforeAttack then
-			return oldSwingInRegion(self, getFallbackRange(), chargeTime)
-		end
-
-		return result
-	end
-
 	NewHitFix = vape.Categories.Legit:CreateModule({
 		Name = 'NewHitFix',
 		Function = function(callback)
@@ -24209,12 +24167,7 @@ run(function()
 
 			if callback then
 				oldCanSee = sc.canSee
-				oldSwingAtMouse = sc.swingSwordAtMouse
-				oldSwingInRegion = sc.swingSwordInRegion
-
 				sc.canSee = wrappedCanSee
-				sc.swingSwordAtMouse = wrappedSwingAtMouse
-				sc.swingSwordInRegion = wrappedSwingInRegion
 
 				if IgnoreBodies and IgnoreBodies.Enabled then
 					refreshBodyIgnore(true)
@@ -24237,18 +24190,7 @@ run(function()
 					sc.canSee = oldCanSee
 				end
 
-				if oldSwingAtMouse then
-					sc.swingSwordAtMouse = oldSwingAtMouse
-				end
-
-				if oldSwingInRegion then
-					sc.swingSwordInRegion = oldSwingInRegion
-				end
-
 				oldCanSee = nil
-				oldSwingAtMouse = nil
-				oldSwingInRegion = nil
-
 				refreshBodyIgnore(false)
 			end
 		end,
@@ -24267,29 +24209,6 @@ run(function()
 		Tooltip = '0 = wallbang, 10 = normal wallcheck, 5-7 = only shallow cover / small gaps'
 	})
 
-	FixFallbackRange = NewHitFix:CreateToggle({
-		Name = 'Fix fallback range',
-		Default = true,
-		Tooltip = 'fixes AutoClicker passing 0.39 as region range',
-		Function = function(v)
-			if FallbackRange and FallbackRange.Object then
-				FallbackRange.Object.Visible = v
-			end
-		end
-	})
-
-	FallbackRange = NewHitFix:CreateSlider({
-		Name = 'Fallback range',
-		Min = 3,
-		Max = 22,
-		Default = 14.4,
-		Decimal = 10,
-		Darker = true,
-		Suffix = function(v)
-			return v == 1 and 'stud' or 'studs'
-		end
-	})
-
 	IgnoreBodies = NewHitFix:CreateToggle({
 		Name = 'Ignore bodies',
 		Default = false,
@@ -24303,10 +24222,8 @@ run(function()
 
 	vape:Clean(function()
 		local sc = bedwars.SwordController
-		if sc then
-			if oldCanSee then sc.canSee = oldCanSee end
-			if oldSwingAtMouse then sc.swingSwordAtMouse = oldSwingAtMouse end
-			if oldSwingInRegion then sc.swingSwordInRegion = oldSwingInRegion end
+		if sc and oldCanSee then
+			sc.canSee = oldCanSee
 		end
 
 		refreshBodyIgnore(false)
