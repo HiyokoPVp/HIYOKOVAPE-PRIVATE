@@ -24372,3 +24372,486 @@ end
 		Visible = false
 	})
 end)
+
+run(function()
+	local BedNotify
+	local NotifyToggle
+	local GUIToggle
+	local DistanceToggle
+	local DistanceSlider
+	local MaxPlayerSlider
+
+	local teamColors = getgenv().aeroTeamColors or {
+		[1] = {name = 'blue', color = Color3.fromRGB(85, 150, 255)},
+		[2] = {name = 'orange', color = Color3.fromRGB(255, 150, 50)},
+		[3] = {name = 'pink', color = Color3.fromRGB(255, 100, 200)},
+		[4] = {name = 'yellow', color = Color3.fromRGB(255, 255, 50)},
+		[5] = {name = 'brown', color = Color3.fromRGB(139, 69, 19)},
+		[6] = {name = 'white', color = Color3.fromRGB(255, 255, 255)},
+		[7] = {name = 'cyan', color = Color3.fromRGB(120, 255, 255)},
+		[8] = {name = 'purple', color = Color3.fromRGB(180, 90, 255)},
+	}
+
+	local bedGui
+	local mainFrame
+	local listContainer
+	local radiusLabel
+	local bedRows = {}
+	local notifyStates = {}
+
+	local function getTeamId(obj)
+		if not obj then return nil end
+		local id = obj:GetAttribute('TeamID') or obj:GetAttribute('Team') or obj:GetAttribute('TeamId')
+		return tonumber(id)
+	end
+
+	local function getMyTeamId()
+		return getTeamId(lplr) or getTeamId(lplr.Character)
+	end
+
+	local function getBedTeamInfo(bed)
+		local teamId = getTeamId(bed)
+		if teamId and teamColors[teamId] then
+			local info = teamColors[teamId]
+			local displayName = info.name:sub(1, 1):upper() .. info.name:sub(2)
+			return teamId, displayName, info.color
+		end
+		return teamId or 99, 'Enemy', Color3.fromRGB(220, 220, 220)
+	end
+
+	local function getBedPosition(bed)
+		if not bed or not bed.Parent then return nil end
+		if bed:IsA('BasePart') then
+			return bed.Position
+		elseif bed:IsA('Model') then
+			if bed.PrimaryPart then
+				return bed.PrimaryPart.Position
+			end
+			local part = bed:FindFirstChildWhichIsA('BasePart', true)
+			if part then
+				return part.Position
+			end
+			return bed:GetPivot().Position
+		end
+		return nil
+	end
+
+	local function isAliveEnemy(plr, myTeam)
+		if not plr or plr == lplr then return false end
+		local plrTeam = getTeamId(plr) or getTeamId(plr.Character)
+		if myTeam and plrTeam and plrTeam == myTeam then
+			return false
+		end
+		local char = plr.Character
+		if not char or not char.Parent then return false end
+		local hum = char:FindFirstChildOfClass('Humanoid')
+		local root = char:FindFirstChild('HumanoidRootPart') or char.PrimaryPart
+		if not hum or hum.Health <= 0 or not root then
+			return false
+		end
+		return true, root
+	end
+
+	local function getBaseRadius()
+		if DistanceToggle and DistanceToggle.Enabled and DistanceSlider then
+			return DistanceSlider.Value
+		end
+		return 50
+	end
+
+	local function destroyGui()
+		table.clear(bedRows)
+		if bedGui then
+			pcall(function() bedGui:Destroy() end)
+			bedGui = nil
+		end
+		mainFrame = nil
+		listContainer = nil
+		radiusLabel = nil
+	end
+
+	local function ensureGui()
+		if bedGui and bedGui.Parent then return end
+		local guiParent = (vape and vape.gui and vape.gui.Parent) or coreGui or lplr:FindFirstChildOfClass('PlayerGui')
+		if not guiParent then return end
+
+		bedGui = Instance.new('ScreenGui')
+		bedGui.Name = 'BedNotifyGUI'
+		bedGui.ResetOnSpawn = false
+		bedGui.IgnoreGuiInset = true
+		bedGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		bedGui.Enabled = BedNotify.Enabled and GUIToggle.Enabled
+		bedGui.Parent = guiParent
+
+		mainFrame = Instance.new('Frame')
+		mainFrame.Name = 'MainFrame'
+		mainFrame.Size = UDim2.new(0, 250, 0, 36)
+		mainFrame.AutomaticSize = Enum.AutomaticSize.Y
+		mainFrame.Position = UDim2.new(0, 20, 0.35, 0)
+		mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+		mainFrame.BackgroundTransparency = 0.12
+		mainFrame.BorderSizePixel = 0
+		mainFrame.Active = true
+		mainFrame.Parent = bedGui
+
+		local corner = Instance.new('UICorner')
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = mainFrame
+
+		local stroke = Instance.new('UIStroke')
+		stroke.Color = Color3.fromRGB(65, 70, 85)
+		stroke.Thickness = 1
+		stroke.Parent = mainFrame
+
+		local mainLayout = Instance.new('UIListLayout')
+		mainLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		mainLayout.Padding = UDim.new(0, 4)
+		mainLayout.Parent = mainFrame
+
+		local padding = Instance.new('UIPadding')
+		padding.PaddingTop = UDim.new(0, 6)
+		padding.PaddingBottom = UDim.new(0, 8)
+		padding.PaddingLeft = UDim.new(0, 8)
+		padding.PaddingRight = UDim.new(0, 8)
+		padding.Parent = mainFrame
+
+		local header = Instance.new('Frame')
+		header.Name = 'Header'
+		header.Size = UDim2.new(1, 0, 0, 22)
+		header.BackgroundTransparency = 1
+		header.LayoutOrder = 0
+		header.Parent = mainFrame
+
+		local titleLabel = Instance.new('TextLabel')
+		titleLabel.Size = UDim2.new(0.65, 0, 1, 0)
+		titleLabel.BackgroundTransparency = 1
+		titleLabel.Font = Enum.Font.GothamBold
+		titleLabel.Text = 'BedNotify'
+		titleLabel.TextColor3 = Color3.fromRGB(245, 245, 250)
+		titleLabel.TextSize = 14
+		titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+		titleLabel.Parent = header
+
+		radiusLabel = Instance.new('TextLabel')
+		radiusLabel.Size = UDim2.new(0.35, 0, 1, 0)
+		radiusLabel.Position = UDim2.new(0.65, 0, 0, 0)
+		radiusLabel.BackgroundTransparency = 1
+		radiusLabel.Font = Enum.Font.GothamMedium
+		radiusLabel.Text = tostring(getBaseRadius()) .. ' studs'
+		radiusLabel.TextColor3 = Color3.fromRGB(165, 175, 195)
+		radiusLabel.TextSize = 12
+		radiusLabel.TextXAlignment = Enum.TextXAlignment.Right
+		radiusLabel.Parent = header
+
+		listContainer = Instance.new('Frame')
+		listContainer.Name = 'ListContainer'
+		listContainer.Size = UDim2.new(1, 0, 0, 0)
+		listContainer.AutomaticSize = Enum.AutomaticSize.Y
+		listContainer.BackgroundTransparency = 1
+		listContainer.LayoutOrder = 1
+		listContainer.Parent = mainFrame
+
+		local listLayout = Instance.new('UIListLayout')
+		listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		listLayout.Padding = UDim.new(0, 4)
+		listLayout.Parent = listContainer
+
+		local dragging = false
+		local dragStart
+		local startPos
+
+		BedNotify:Clean(mainFrame.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = mainFrame.Position
+			end
+		end))
+
+		BedNotify:Clean(inputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = input.Position - dragStart
+				mainFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end))
+
+		BedNotify:Clean(inputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end))
+	end
+
+	local function getOrCreateBedRow(bed, teamId, teamName, teamColor)
+		local row = bedRows[bed]
+		if row and row.frame and row.frame.Parent then
+			row.frame.LayoutOrder = teamId
+			row.dot.BackgroundColor3 = teamColor
+			row.nameLabel.Text = teamName
+			return row
+		end
+
+		local frame = Instance.new('Frame')
+		frame.Name = 'BedRow_' .. tostring(teamId)
+		frame.Size = UDim2.new(1, 0, 0, 26)
+		frame.BackgroundColor3 = Color3.fromRGB(30, 33, 42)
+		frame.BackgroundTransparency = 0.25
+		frame.BorderSizePixel = 0
+		frame.LayoutOrder = teamId
+		frame.Parent = listContainer
+
+		local rowCorner = Instance.new('UICorner')
+		rowCorner.CornerRadius = UDim.new(0, 6)
+		rowCorner.Parent = frame
+
+		local dot = Instance.new('Frame')
+		dot.Size = UDim2.new(0, 8, 0, 14)
+		dot.Position = UDim2.new(0, 6, 0.5, -7)
+		dot.BackgroundColor3 = teamColor
+		dot.BorderSizePixel = 0
+		dot.Parent = frame
+
+		local dotCorner = Instance.new('UICorner')
+		dotCorner.CornerRadius = UDim.new(0, 4)
+		dotCorner.Parent = dot
+
+		local nameLabel = Instance.new('TextLabel')
+		nameLabel.Size = UDim2.new(0, 62, 1, 0)
+		nameLabel.Position = UDim2.new(0, 20, 0, 0)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Font = Enum.Font.GothamMedium
+		nameLabel.Text = teamName
+		nameLabel.TextColor3 = Color3.fromRGB(235, 235, 240)
+		nameLabel.TextSize = 12
+		nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+		nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLabel.Parent = frame
+
+		local countLabel = Instance.new('TextLabel')
+		countLabel.Size = UDim2.new(0, 22, 1, 0)
+		countLabel.Position = UDim2.new(1, -26, 0, 0)
+		countLabel.BackgroundTransparency = 1
+		countLabel.Font = Enum.Font.GothamBold
+		countLabel.Text = '0'
+		countLabel.TextColor3 = Color3.fromRGB(245, 245, 250)
+		countLabel.TextSize = 12
+		countLabel.TextXAlignment = Enum.TextXAlignment.Right
+		countLabel.Parent = frame
+
+		local iconsFrame = Instance.new('Frame')
+		iconsFrame.Size = UDim2.new(1, -114, 1, 0)
+		iconsFrame.Position = UDim2.new(0, 84, 0, 0)
+		iconsFrame.BackgroundTransparency = 1
+		iconsFrame.ClipsDescendants = true
+		iconsFrame.Parent = frame
+
+		local iconsLayout = Instance.new('UIListLayout')
+		iconsLayout.FillDirection = Enum.FillDirection.Horizontal
+		iconsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		iconsLayout.Padding = UDim.new(0, 3)
+		iconsLayout.Parent = iconsFrame
+
+		row = {
+			frame = frame,
+			dot = dot,
+			nameLabel = nameLabel,
+			countLabel = countLabel,
+			iconsFrame = iconsFrame,
+			iconPool = {}
+		}
+		bedRows[bed] = row
+		return row
+	end
+
+	local function updateRowIcons(row, enemies)
+		local count = #enemies
+		row.countLabel.Text = tostring(count)
+		row.countLabel.TextColor3 = count == 0 and Color3.fromRGB(110, 240, 140) or Color3.fromRGB(255, 130, 130)
+
+		for i, enemy in ipairs(enemies) do
+			local img = row.iconPool[i]
+			if not img then
+				img = Instance.new('ImageLabel')
+				img.Size = UDim2.new(0, 20, 0, 20)
+				img.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+				img.BackgroundTransparency = 0.2
+				img.BorderSizePixel = 0
+				img.ScaleType = Enum.ScaleType.Fit
+				local icCorner = Instance.new('UICorner')
+				icCorner.CornerRadius = UDim.new(0, 4)
+				icCorner.Parent = img
+				img.Parent = row.iconsFrame
+				row.iconPool[i] = img
+			end
+			img.Image = resolvePlayerKitImage(enemy)
+			img.Visible = true
+		end
+
+		for i = count + 1, #row.iconPool do
+			row.iconPool[i].Visible = false
+		end
+	end
+
+	local function updateBedNotify()
+		local radius = getBaseRadius()
+		local maxP = MaxPlayerSlider and MaxPlayerSlider.Value or 0
+		local myTeam = getMyTeamId()
+		local beds = collectionService:GetTagged('bed')
+		local activeBeds = {}
+
+		if GUIToggle.Enabled then
+			ensureGui()
+			if bedGui then
+				bedGui.Enabled = true
+				if radiusLabel then
+					radiusLabel.Text = tostring(radius) .. ' studs'
+				end
+			end
+		elseif bedGui then
+			bedGui.Enabled = false
+		end
+
+		local enemiesList = {}
+		for _, plr in ipairs(playersService:GetPlayers()) do
+			local ok, root = isAliveEnemy(plr, myTeam)
+			if ok then
+				table.insert(enemiesList, {player = plr, root = root})
+			end
+		end
+
+		for _, bed in ipairs(beds) do
+			local bedPos = getBedPosition(bed)
+			if bedPos then
+				activeBeds[bed] = true
+				local teamId, teamName, teamColor = getBedTeamInfo(bed)
+				local isOwnBed = (myTeam ~= nil and teamId == myTeam)
+
+				local enemiesInBase = {}
+				for _, enemyData in ipairs(enemiesList) do
+					if (enemyData.root.Position - bedPos).Magnitude <= radius then
+						table.insert(enemiesInBase, enemyData.player)
+					end
+				end
+
+				if GUIToggle.Enabled and listContainer then
+					local row = getOrCreateBedRow(bed, teamId, teamName, teamColor)
+					updateRowIcons(row, enemiesInBase)
+				end
+
+				if NotifyToggle.Enabled and not isOwnBed then
+					local count = #enemiesInBase
+					local isMatch = (count == maxP)
+					local state = notifyStates[bed]
+					if not state then
+						state = {matched = false, lastTime = 0}
+						notifyStates[bed] = state
+					end
+
+					if isMatch then
+						if not state.matched and (tick() - state.lastTime) >= 4 then
+							state.matched = true
+							state.lastTime = tick()
+							if maxP == 0 then
+								notif('BedNotify', '[' .. teamName .. '] 今が敵居ないからベッド壊すチャンスだぞー！', 5, 'info')
+							else
+								notif('BedNotify', string.format('[%s] Baseに敵が%d人います！', teamName, count), 5, 'warning')
+							end
+						end
+					else
+						state.matched = false
+					end
+				end
+			end
+		end
+
+		for bed, row in pairs(bedRows) do
+			if not activeBeds[bed] then
+				if row.frame then
+					pcall(function() row.frame:Destroy() end)
+				end
+				bedRows[bed] = nil
+			end
+		end
+
+		for bed in pairs(notifyStates) do
+			if not activeBeds[bed] then
+				notifyStates[bed] = nil
+			end
+		end
+	end
+
+	BedNotify = vape.Categories.Minigames:CreateModule({
+		Name = 'BedNotify',
+		Function = function(callback)
+			if callback then
+				table.clear(notifyStates)
+				local lastUpdate = 0
+				BedNotify:Clean(runService.Heartbeat:Connect(function()
+					if tick() - lastUpdate < 0.2 then return end
+					lastUpdate = tick()
+					updateBedNotify()
+				end))
+				BedNotify:Clean(function()
+					table.clear(notifyStates)
+					destroyGui()
+				end)
+				updateBedNotify()
+			else
+				table.clear(notifyStates)
+				destroyGui()
+			end
+		end,
+		Tooltip = 'Notifies when enemy bed bases match MaxPlayer and shows a draggable GUI with enemy kit icons'
+	})
+
+	NotifyToggle = BedNotify:CreateToggle({
+		Name = 'Notify',
+		Default = true,
+		Function = function(v)
+			if not v then
+				table.clear(notifyStates)
+			end
+		end
+	})
+
+	GUIToggle = BedNotify:CreateToggle({
+		Name = 'GUI',
+		Default = true,
+		Function = function(v)
+			if bedGui then
+				bedGui.Enabled = BedNotify.Enabled and v
+			end
+		end
+	})
+
+	DistanceToggle = BedNotify:CreateToggle({
+		Name = 'Distance',
+		Default = false,
+		Function = function(v)
+			if DistanceSlider and DistanceSlider.Object then
+				DistanceSlider.Object.Visible = v
+			end
+		end
+	})
+
+	DistanceSlider = BedNotify:CreateSlider({
+		Name = 'Base Distance',
+		Min = 10,
+		Max = 200,
+		Default = 75,
+		Suffix = ' studs',
+		Visible = false
+	})
+
+	MaxPlayerSlider = BedNotify:CreateSlider({
+		Name = 'MaxPlayer',
+		Min = 0,
+		Max = 10,
+		Default = 0
+	})
+end)
