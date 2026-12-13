@@ -24862,3 +24862,624 @@ run(function()
 		Default = 0
 	})
 end)
+
+run(function()
+	local InventoryOverlay
+	local EnemiesOnlyToggle
+	local ShowArmorToggle
+	local ShowKitToggle
+	local ShowHealthToggle
+	local ShowResourcesToggle
+	local HeightSlider
+	local OpacitySlider
+
+	local teamColors = getgenv().aeroTeamColors or {
+		[1] = {name = 'blue', color = Color3.fromRGB(85, 150, 255)},
+		[2] = {name = 'orange', color = Color3.fromRGB(255, 150, 50)},
+		[3] = {name = 'pink', color = Color3.fromRGB(255, 100, 200)},
+		[4] = {name = 'yellow', color = Color3.fromRGB(255, 255, 50)},
+		[5] = {name = 'brown', color = Color3.fromRGB(139, 69, 19)},
+		[6] = {name = 'white', color = Color3.fromRGB(255, 255, 255)},
+		[7] = {name = 'cyan', color = Color3.fromRGB(120, 255, 255)},
+		[8] = {name = 'purple', color = Color3.fromRGB(180, 90, 255)},
+	}
+
+	local resourceDefs = {
+		{key = 'iron', color = Color3.fromRGB(240, 240, 245)},
+		{key = 'diamond', color = Color3.fromRGB(100, 230, 255)},
+		{key = 'emerald', color = Color3.fromRGB(90, 255, 130)},
+	}
+	local resourceSet = {iron = true, diamond = true, emerald = true}
+
+	local overlayGui
+	local mainFrame
+	local scrollFrame
+	local listLayout
+	local playerRows = {}
+
+	local function getTeamId(obj)
+		if not obj then return nil end
+		local id = obj:GetAttribute('TeamID') or obj:GetAttribute('Team') or obj:GetAttribute('TeamId')
+		return tonumber(id)
+	end
+
+	local function getTeamColor(teamId)
+		if teamId and teamColors[teamId] then
+			return teamColors[teamId].color
+		end
+		return Color3.fromRGB(140, 145, 160)
+	end
+
+	local function getPlayerInventory(plr)
+		local inv = store and store.inventories and store.inventories[plr]
+		if not inv and bedwars and bedwars.getInventory then
+			local ok, res = pcall(bedwars.getInventory, plr)
+			if ok and res then
+				inv = res
+				if store and store.inventories then
+					store.inventories[plr] = res
+				end
+			end
+		end
+		return inv
+	end
+
+	local function getItemIcon(itemType)
+		if not itemType or itemType == '' then return '' end
+		if bedwars and bedwars.getIcon then
+			local ok, icon = pcall(bedwars.getIcon, {itemType = itemType}, true)
+			if ok and type(icon) == 'string' then
+				return icon
+			end
+		end
+		return ''
+	end
+
+	local function destroyGui()
+		table.clear(playerRows)
+		if overlayGui then
+			pcall(function() overlayGui:Destroy() end)
+			overlayGui = nil
+		end
+		mainFrame = nil
+		scrollFrame = nil
+		listLayout = nil
+	end
+
+	local function ensureGui()
+		if overlayGui and overlayGui.Parent then return end
+		local guiParent = (vape and vape.gui and vape.gui.Parent) or coreGui or lplr:FindFirstChildOfClass('PlayerGui')
+		if not guiParent then return end
+
+		local maxH = HeightSlider and HeightSlider.Value or 360
+
+		overlayGui = Instance.new('ScreenGui')
+		overlayGui.Name = 'InventoryOverlayGUI'
+		overlayGui.ResetOnSpawn = false
+		overlayGui.IgnoreGuiInset = true
+		overlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		overlayGui.Enabled = InventoryOverlay.Enabled
+		overlayGui.Parent = guiParent
+
+		mainFrame = Instance.new('Frame')
+		mainFrame.Name = 'MainFrame'
+		mainFrame.AnchorPoint = Vector2.new(1, 0.5)
+		mainFrame.Position = UDim2.new(1, -6, 0.5, 0)
+		mainFrame.Size = UDim2.new(0, 240, 0, maxH)
+		mainFrame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+		mainFrame.BackgroundTransparency = 0.25
+		mainFrame.BorderSizePixel = 0
+		mainFrame.Active = true
+		mainFrame.Parent = overlayGui
+
+		local corner = Instance.new('UICorner')
+		corner.CornerRadius = UDim.new(0, 6)
+		corner.Parent = mainFrame
+
+		local stroke = Instance.new('UIStroke')
+		stroke.Color = Color3.fromRGB(55, 60, 75)
+		stroke.Thickness = 1
+		stroke.Parent = mainFrame
+
+		local header = Instance.new('Frame')
+		header.Name = 'Header'
+		header.Size = UDim2.new(1, 0, 0, 20)
+		header.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+		header.BackgroundTransparency = 0.15
+		header.BorderSizePixel = 0
+		header.Parent = mainFrame
+
+		local headerCorner = Instance.new('UICorner')
+		headerCorner.CornerRadius = UDim.new(0, 6)
+		headerCorner.Parent = header
+
+		local headerTitle = Instance.new('TextLabel')
+		headerTitle.Size = UDim2.new(1, -12, 1, 0)
+		headerTitle.Position = UDim2.new(0, 6, 0, 0)
+		headerTitle.BackgroundTransparency = 1
+		headerTitle.Font = Enum.Font.GothamBold
+		headerTitle.Text = 'Inventory Overlay'
+		headerTitle.TextColor3 = Color3.fromRGB(235, 238, 245)
+		headerTitle.TextSize = 11
+		headerTitle.TextXAlignment = Enum.TextXAlignment.Left
+		headerTitle.Parent = header
+
+		scrollFrame = Instance.new('ScrollingFrame')
+		scrollFrame.Name = 'PlayerScroll'
+		scrollFrame.Position = UDim2.new(0, 0, 0, 21)
+		scrollFrame.Size = UDim2.new(1, 0, 1, -21)
+		scrollFrame.BackgroundTransparency = 1
+		scrollFrame.BorderSizePixel = 0
+		scrollFrame.ScrollBarThickness = 3
+		scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(180, 185, 200)
+		scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+		scrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+		scrollFrame.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+		scrollFrame.Parent = mainFrame
+
+		listLayout = Instance.new('UIListLayout')
+		listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		listLayout.Padding = UDim.new(0, 2)
+		listLayout.Parent = scrollFrame
+
+		local dragging = false
+		local dragStart
+		local startPos
+
+		InventoryOverlay:Clean(header.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				dragStart = input.Position
+				startPos = mainFrame.Position
+			end
+		end))
+
+		InventoryOverlay:Clean(inputService.InputChanged:Connect(function(input)
+			if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+				local delta = input.Position - dragStart
+				mainFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end))
+
+		InventoryOverlay:Clean(inputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end))
+	end
+
+	local function createItemSlot(parent)
+		local slot = Instance.new('Frame')
+		slot.Size = UDim2.new(0, 18, 0, 18)
+		slot.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+		slot.BackgroundTransparency = 0.35
+		slot.BorderSizePixel = 0
+
+		local slotCorner = Instance.new('UICorner')
+		slotCorner.CornerRadius = UDim.new(0, 3)
+		slotCorner.Parent = slot
+
+		local icon = Instance.new('ImageLabel')
+		icon.Size = UDim2.new(1, -2, 1, -2)
+		icon.Position = UDim2.new(0, 1, 0, 1)
+		icon.BackgroundTransparency = 1
+		icon.ScaleType = Enum.ScaleType.Fit
+		icon.Parent = slot
+
+		local count = Instance.new('TextLabel')
+		count.Size = UDim2.new(1, 0, 0, 10)
+		count.Position = UDim2.new(0, 0, 1, -9)
+		count.BackgroundTransparency = 1
+		count.Font = Enum.Font.GothamBold
+		count.Text = ''
+		count.TextColor3 = Color3.fromRGB(255, 255, 255)
+		count.TextStrokeTransparency = 0.25
+		count.TextSize = 9
+		count.TextXAlignment = Enum.TextXAlignment.Right
+		count.Parent = slot
+
+		slot.Parent = parent
+		return {frame = slot, icon = icon, count = count}
+	end
+
+	local function getOrCreatePlayerRow(plr)
+		local row = playerRows[plr]
+		if row and row.frame and row.frame.Parent then
+			return row
+		end
+
+		local frame = Instance.new('Frame')
+		frame.Name = 'Row_' .. plr.Name
+		frame.Size = UDim2.new(1, -4, 0, 56)
+		frame.BackgroundColor3 = Color3.fromRGB(40, 45, 55)
+		frame.BackgroundTransparency = 0.45
+		frame.BorderSizePixel = 0
+		frame.Parent = scrollFrame
+
+		local hpTrack = Instance.new('Frame')
+		hpTrack.Name = 'HPTrack'
+		hpTrack.Size = UDim2.new(0, 3, 1, -2)
+		hpTrack.Position = UDim2.new(0, 1, 0, 1)
+		hpTrack.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+		hpTrack.BorderSizePixel = 0
+		hpTrack.Parent = frame
+
+		local hpFill = Instance.new('Frame')
+		hpFill.Name = 'HPFill'
+		hpFill.AnchorPoint = Vector2.new(0, 1)
+		hpFill.Position = UDim2.new(0, 0, 1, 0)
+		hpFill.Size = UDim2.new(1, 0, 1, 0)
+		hpFill.BackgroundColor3 = Color3.fromRGB(85, 255, 110)
+		hpFill.BorderSizePixel = 0
+		hpFill.Parent = hpTrack
+
+		local topBar = Instance.new('Frame')
+		topBar.Size = UDim2.new(1, -8, 0, 18)
+		topBar.Position = UDim2.new(0, 6, 0, 2)
+		topBar.BackgroundTransparency = 1
+		topBar.Parent = frame
+
+		local nameLabel = Instance.new('TextLabel')
+		nameLabel.Size = UDim2.new(1, -76, 1, 0)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Font = Enum.Font.GothamBold
+		nameLabel.Text = plr.DisplayName or plr.Name
+		nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+		nameLabel.TextStrokeTransparency = 0.35
+		nameLabel.TextSize = 11
+		nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+		nameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLabel.Parent = topBar
+
+		local armorFrame = Instance.new('Frame')
+		armorFrame.Size = UDim2.new(0, 52, 1, 0)
+		armorFrame.Position = UDim2.new(1, -74, 0, 0)
+		armorFrame.BackgroundTransparency = 1
+		armorFrame.Parent = topBar
+
+		local armorLayout = Instance.new('UIListLayout')
+		armorLayout.FillDirection = Enum.FillDirection.Horizontal
+		armorLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+		armorLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		armorLayout.Padding = UDim.new(0, 2)
+		armorLayout.Parent = armorFrame
+
+		local armorIcons = {}
+		for i = 1, 3 do
+			local aImg = Instance.new('ImageLabel')
+			aImg.Size = UDim2.new(0, 15, 0, 15)
+			aImg.BackgroundTransparency = 1
+			aImg.ScaleType = Enum.ScaleType.Fit
+			aImg.Visible = false
+			aImg.Parent = armorFrame
+			armorIcons[i] = aImg
+		end
+
+		local kitIcon = Instance.new('ImageLabel')
+		kitIcon.Size = UDim2.new(0, 18, 0, 18)
+		kitIcon.Position = UDim2.new(1, -18, 0, 0)
+		kitIcon.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+		kitIcon.BackgroundTransparency = 0.3
+		kitIcon.BorderSizePixel = 0
+		kitIcon.ScaleType = Enum.ScaleType.Fit
+		kitIcon.Parent = topBar
+
+		local kitCorner = Instance.new('UICorner')
+		kitCorner.CornerRadius = UDim.new(0, 3)
+		kitCorner.Parent = kitIcon
+
+		local itemsFrame = Instance.new('Frame')
+		itemsFrame.Size = UDim2.new(1, -8, 0, 19)
+		itemsFrame.Position = UDim2.new(0, 6, 0, 21)
+		itemsFrame.BackgroundTransparency = 1
+		itemsFrame.ClipsDescendants = true
+		itemsFrame.Parent = frame
+
+		local itemsLayout = Instance.new('UIListLayout')
+		itemsLayout.FillDirection = Enum.FillDirection.Horizontal
+		itemsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		itemsLayout.Padding = UDim.new(0, 2)
+		itemsLayout.Parent = itemsFrame
+
+		local resourcesFrame = Instance.new('Frame')
+		resourcesFrame.Size = UDim2.new(1, -8, 0, 14)
+		resourcesFrame.Position = UDim2.new(0, 6, 0, 41)
+		resourcesFrame.BackgroundTransparency = 1
+		resourcesFrame.Parent = frame
+
+		local resLayout = Instance.new('UIListLayout')
+		resLayout.FillDirection = Enum.FillDirection.Horizontal
+		resLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+		resLayout.Padding = UDim.new(0, 8)
+		resLayout.Parent = resourcesFrame
+
+		local resourceBadges = {}
+		for _, def in ipairs(resourceDefs) do
+			local holder = Instance.new('Frame')
+			holder.Size = UDim2.new(0, 44, 1, 0)
+			holder.BackgroundTransparency = 1
+			holder.Parent = resourcesFrame
+
+			local rIcon = Instance.new('ImageLabel')
+			rIcon.Size = UDim2.new(0, 12, 0, 12)
+			rIcon.Position = UDim2.new(0, 0, 0.5, -6)
+			rIcon.BackgroundTransparency = 1
+			rIcon.ScaleType = Enum.ScaleType.Fit
+			rIcon.Image = getItemIcon(def.key)
+			rIcon.Parent = holder
+
+			local rText = Instance.new('TextLabel')
+			rText.Size = UDim2.new(1, -15, 1, 0)
+			rText.Position = UDim2.new(0, 15, 0, 0)
+			rText.BackgroundTransparency = 1
+			rText.Font = Enum.Font.GothamBold
+			rText.Text = '0'
+			rText.TextColor3 = def.color
+			rText.TextStrokeTransparency = 0.25
+			rText.TextSize = 10
+			rText.TextXAlignment = Enum.TextXAlignment.Left
+			rText.Parent = holder
+
+			resourceBadges[def.key] = {holder = holder, icon = rIcon, text = rText}
+		end
+
+		local statusLabel = Instance.new('TextLabel')
+		statusLabel.Size = UDim2.new(1, -8, 0, 20)
+		statusLabel.Position = UDim2.new(0, 6, 0, 22)
+		statusLabel.BackgroundTransparency = 1
+		statusLabel.Font = Enum.Font.GothamMedium
+		statusLabel.Text = 'Respawning...'
+		statusLabel.TextColor3 = Color3.fromRGB(235, 235, 240)
+		statusLabel.TextStrokeTransparency = 0.3
+		statusLabel.TextSize = 10
+		statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+		statusLabel.Visible = false
+		statusLabel.Parent = frame
+
+		row = {
+			frame = frame,
+			hpTrack = hpTrack,
+			hpFill = hpFill,
+			nameLabel = nameLabel,
+			armorIcons = armorIcons,
+			kitIcon = kitIcon,
+			itemsFrame = itemsFrame,
+			resourcesFrame = resourcesFrame,
+			resourceBadges = resourceBadges,
+			statusLabel = statusLabel,
+			itemPool = {}
+		}
+		playerRows[plr] = row
+		return row
+	end
+
+	local function parseInventory(inv)
+		local items = {}
+		local resCounts = {iron = 0, diamond = 0, emerald = 0}
+		if not inv or type(inv.items) ~= 'table' then
+			return items, resCounts
+		end
+		for _, item in ipairs(inv.items) do
+			if type(item) == 'table' and item.itemType and item.itemType ~= '' then
+				local amt = item.amount or 1
+				if resourceSet[item.itemType] then
+					resCounts[item.itemType] = resCounts[item.itemType] + amt
+				else
+					table.insert(items, item)
+				end
+			end
+		end
+		return items, resCounts
+	end
+
+	local function updateOverlay()
+		ensureGui()
+		if not overlayGui or not scrollFrame then return end
+
+		overlayGui.Enabled = InventoryOverlay.Enabled
+		if not InventoryOverlay.Enabled then return end
+
+		if mainFrame and HeightSlider then
+			mainFrame.Size = UDim2.new(0, 240, 0, HeightSlider.Value)
+		end
+
+		local bgTrans = OpacitySlider and (1 - (OpacitySlider.Value / 100)) or 0.55
+		local myTeam = getTeamId(lplr) or getTeamId(lplr.Character)
+		local enemiesOnly = EnemiesOnlyToggle and EnemiesOnlyToggle.Enabled
+		local showArmor = not ShowArmorToggle or ShowArmorToggle.Enabled
+		local showKit = not ShowKitToggle or ShowKitToggle.Enabled
+		local showHealth = not ShowHealthToggle or ShowHealthToggle.Enabled
+		local showRes = not ShowResourcesToggle or ShowResourcesToggle.Enabled
+
+		local playerList = {}
+		for _, plr in ipairs(playersService:GetPlayers()) do
+			local teamId = getTeamId(plr) or getTeamId(plr.Character) or 99
+			if not (enemiesOnly and myTeam and teamId == myTeam) then
+				table.insert(playerList, {player = plr, teamId = teamId})
+			end
+		end
+
+		table.sort(playerList, function(a, b)
+			if a.teamId ~= b.teamId then
+				return a.teamId < b.teamId
+			end
+			return a.player.Name:lower() < b.player.Name:lower()
+		end)
+
+		local activePlayers = {}
+		for idx, entry in ipairs(playerList) do
+			local plr = entry.player
+			local teamId = entry.teamId
+			local teamColor = getTeamColor(teamId)
+			activePlayers[plr] = true
+
+			local row = getOrCreatePlayerRow(plr)
+			row.frame.LayoutOrder = idx
+			row.frame.BackgroundColor3 = teamColor
+			row.frame.BackgroundTransparency = bgTrans
+			row.nameLabel.Text = plr.DisplayName or plr.Name
+			row.nameLabel.TextColor3 = teamColor
+
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass('Humanoid')
+			local isAlive = hum and hum.Health > 0
+
+			row.hpTrack.Visible = showHealth
+			if showHealth then
+				if isAlive then
+					local ratio = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+					row.hpFill.Size = UDim2.new(1, 0, ratio, 0)
+					row.hpFill.BackgroundColor3 = Color3.fromHSV(ratio * 0.33, 0.85, 1)
+				else
+					row.hpFill.Size = UDim2.new(1, 0, 0, 0)
+				end
+			end
+
+			row.kitIcon.Visible = showKit
+			if showKit and resolvePlayerKitImage then
+				row.kitIcon.Image = resolvePlayerKitImage(plr)
+			end
+
+			local inv = getPlayerInventory(plr)
+			if showArmor and inv and type(inv.armor) == 'table' then
+				local slots = {4, 5, 6}
+				for i, slotIdx in ipairs(slots) do
+					local armorItem = inv.armor[slotIdx]
+					local img = armorItem and getItemIcon(armorItem.itemType) or ''
+					row.armorIcons[i].Image = img
+					row.armorIcons[i].Visible = (img ~= '')
+				end
+			else
+				for i = 1, 3 do
+					row.armorIcons[i].Visible = false
+				end
+			end
+
+			local items, resCounts = parseInventory(inv)
+
+			if isAlive then
+				row.statusLabel.Visible = false
+				row.itemsFrame.Visible = true
+				row.resourcesFrame.Visible = showRes
+				row.frame.Size = UDim2.new(1, -4, 0, showRes and 56 or 42)
+
+				local maxIcons = math.min(#items, 10)
+				for i = 1, maxIcons do
+					local item = items[i]
+					local slot = row.itemPool[i]
+					if not slot then
+						slot = createItemSlot(row.itemsFrame)
+						row.itemPool[i] = slot
+					end
+					slot.icon.Image = getItemIcon(item.itemType)
+					local amt = item.amount or 1
+					slot.count.Text = amt > 0 and tostring(amt) or ''
+					slot.frame.Visible = true
+				end
+				for i = maxIcons + 1, #row.itemPool do
+					row.itemPool[i].frame.Visible = false
+				end
+
+				if showRes then
+					for _, def in ipairs(resourceDefs) do
+						local badge = row.resourceBadges[def.key]
+						if badge then
+							if badge.icon.Image == '' then
+								badge.icon.Image = getItemIcon(def.key)
+							end
+							badge.text.Text = tostring(resCounts[def.key] or 0)
+						end
+					end
+				end
+			else
+				row.itemsFrame.Visible = false
+				row.resourcesFrame.Visible = false
+				row.statusLabel.Visible = true
+				row.frame.Size = UDim2.new(1, -4, 0, 42)
+				local respawnAttr = plr:GetAttribute('RespawnTime') or plr:GetAttribute('SpawnTime')
+				if type(respawnAttr) == 'number' and respawnAttr > 0 then
+					row.statusLabel.Text = string.format('Respawning in %.1fs', respawnAttr)
+				else
+					row.statusLabel.Text = 'Respawning...'
+				end
+			end
+		end
+
+		for plr, row in pairs(playerRows) do
+			if not activePlayers[plr] then
+				if row.frame then
+					pcall(function() row.frame:Destroy() end)
+				end
+				playerRows[plr] = nil
+			end
+		end
+	end
+
+	InventoryOverlay = vape.Categories.Render:CreateModule({
+		Name = 'Inventory Overlay',
+		Function = function(callback)
+			if callback then
+				local lastUpdate = 0
+				InventoryOverlay:Clean(runService.Heartbeat:Connect(function()
+					if tick() - lastUpdate < 0.25 then return end
+					lastUpdate = tick()
+					updateOverlay()
+				end))
+				InventoryOverlay:Clean(function()
+					destroyGui()
+				end)
+				updateOverlay()
+			else
+				destroyGui()
+			end
+		end,
+		Tooltip = 'Displays a scrollable player inventory, resources, armor, kit, and health overlay on the right side of the screen'
+	})
+
+	EnemiesOnlyToggle = InventoryOverlay:CreateToggle({
+		Name = 'Enemies Only',
+		Default = false
+	})
+
+	ShowArmorToggle = InventoryOverlay:CreateToggle({
+		Name = 'Show Armor',
+		Default = true
+	})
+
+	ShowKitToggle = InventoryOverlay:CreateToggle({
+		Name = 'Show Kit',
+		Default = true
+	})
+
+	ShowHealthToggle = InventoryOverlay:CreateToggle({
+		Name = 'Show Health',
+		Default = true
+	})
+
+	ShowResourcesToggle = InventoryOverlay:CreateToggle({
+		Name = 'Show Resources',
+		Default = true
+	})
+
+	HeightSlider = InventoryOverlay:CreateSlider({
+		Name = 'Max Height',
+		Min = 180,
+		Max = 600,
+		Default = 360,
+		Suffix = ' px'
+	})
+
+	OpacitySlider = InventoryOverlay:CreateSlider({
+		Name = 'Background Opacity',
+		Min = 10,
+		Max = 90,
+		Default = 45,
+		Suffix = '%'
+	})
+end)
