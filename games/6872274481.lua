@@ -24757,9 +24757,9 @@ run(function()
 							state.matched = true
 							state.lastTime = tick()
 							if maxP == 0 then
-								notif('BedNotify', '[' .. teamName .. '] 今が敵居ないからベッド壊すチャンスだぞー！', 5, 'info')
+								notif('BedNotify', '[' .. teamName .. '] FREE BED GO', 5, 'info')
 							else
-								notif('BedNotify', string.format('[%s] Baseに敵が%d人います！', teamName, count), 5, 'warning')
+								notif('BedNotify', string.format('[%s] theres a enemy in theBase%dpeople！', teamName, count), 5, 'warning')
 							end
 						end
 					else
