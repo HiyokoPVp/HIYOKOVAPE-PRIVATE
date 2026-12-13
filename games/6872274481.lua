@@ -24376,6 +24376,7 @@ end)
 run(function()
 	local BedNotify
 	local NotifyToggle
+	local LoopNotifyToggle
 	local GUIToggle
 	local DistanceToggle
 	local DistanceSlider
@@ -24753,13 +24754,14 @@ run(function()
 					end
 
 					if isMatch then
-						if not state.matched and (tick() - state.lastTime) >= 4 then
+						local isLoop = LoopNotifyToggle and LoopNotifyToggle.Enabled
+						if (not state.matched or isLoop) and (tick() - state.lastTime) >= 4 then
 							state.matched = true
 							state.lastTime = tick()
 							if maxP == 0 then
-								notif('BedNotify', '[' .. teamName .. '] FREE BED GO', 5, 'info')
+								notif('BedNotify', string.format('[%s Team] There are currently no enemies at their base. Now is a great chance to break the bed!', teamName), 5, 'info')
 							else
-								notif('BedNotify', string.format('[%s] theres a enemy in theBase%dpeople！', teamName, count), 5, 'warning')
+								notif('BedNotify', string.format('[%s Team] Please note that there %s currently %d %s at their base.', teamName, count == 1 and 'is' or 'are', count, count == 1 and 'enemy' or 'enemies'), 5, 'warning')
 							end
 						end
 					else
@@ -24817,6 +24819,11 @@ run(function()
 				table.clear(notifyStates)
 			end
 		end
+	})
+
+	LoopNotifyToggle = BedNotify:CreateToggle({
+		Name = 'LoopNotify',
+		Default = false
 	})
 
 	GUIToggle = BedNotify:CreateToggle({
