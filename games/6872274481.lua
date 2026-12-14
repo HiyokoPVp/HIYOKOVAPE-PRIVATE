@@ -24864,319 +24864,500 @@ run(function()
 end)
 
 run(function()
-local TargetPart, Targets, Range, HorizontalPrediction, VerticalPrediction, OtherProjectiles, AutoCharge, TargetMode, PingOffset
-local Potions, MiloCheck, AimToggle
-local Blacklist, CircleObject
-local old
-local rayCheck = RaycastParams.new()
-rayCheck.FilterType = Enum.RaycastFilterType.Include
-local arcCheck = RaycastParams.new()
-arcCheck.FilterType = Enum.RaycastFilterType.Exclude
-local function refreshFilter()
-local map = workspace:FindFirstChild('Map')
-if map then
-rayCheck.FilterDescendantsInstances = {map}
-return true
-end
-rayCheck.FilterDescendantsInstances = {}
-return false
-end
-local function bowConst()
-local bc = bedwars.BowConstantsTable
-if type(bc) == 'table' and bc.RelX then return bc end
-return {RelX = 0.8, RelY = -0.6, RelZ = 0}
-end
-local function hasSolver()
-return type(prediction) == 'table' and type(prediction.SolveTrajectory) == 'function'
-end
-local function isHeadshotProjectile(itemType)
-return itemType and (itemType:find('headhunter', 1, true) or itemType:find('tactical', 1, true) or store.equippedKit == 'archer')
-end
-local targetLimbs = {
-Torso = {'UpperTorso', 'LowerTorso'},
-['Left arm'] = {'LeftUpperArm', 'LeftLowerArm', 'LeftHand'},
-['Right arm'] = {'RightUpperArm', 'RightLowerArm', 'RightHand'},
-['Left leg'] = {'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot'},
-['Right leg'] = {'RightUpperLeg', 'RightLowerLeg', 'RightFoot'}
-}
-local limbOrder = {'Head', 'Torso', 'Left arm', 'Right arm', 'Left leg', 'Right leg'}
-local randomLimb = setmetatable({}, {__mode = 'k'})
-local function getTargetPart(ent, mode)
-if mode == 'Random' and ent.Character then
-local pick = randomLimb[ent.Character]
-if not pick or tick() > pick.Clock then
-pick = {Value = limbOrder[math.random(1, #limbOrder)], Clock = tick() + 1}
-randomLimb[ent.Character] = pick
-end
-mode = pick.Value
-end
-if mode == 'Head' then
-return (ent.Character and ent.Character:FindFirstChild('Head')) or ent.Head or ent.RootPart
-end
-local limbs = targetLimbs[mode]
-if limbs and ent.Character then
-for _, v in limbs do
-local part = ent.Character:FindFirstChild(v)
-if part then return part end
-end
-end
-return ent.RootPart
-end
-local function getMouseOrigin()
-return inputService.TouchEnabled and gameCamera.ViewportSize / 2 or inputService:GetMouseLocation()
-end
-local forestHits = {}
-local forestHitCount = 0
-local forestMaxHits = 5
-local function resetForestTracking()
-forestHits = {}
-forestHitCount = 0
-end
-local sortmethods = {
-Distance = function(a, b)
-if not a.Entity or not a.Entity.RootPart then return false end
-if not b.Entity or not b.Entity.RootPart then return true end
-local selfpos = entitylib.character.RootPart.Position
-local distA = (a.Entity.RootPart.Position - selfpos).Magnitude
-local distB = (b.Entity.RootPart.Position - selfpos).Magnitude
-return distA < distB
-end,
-Health = function(a, b)
-return a.Entity.Health < b.Entity.Health
-end,
-Forest = function(a, b)
-if not a.Entity then return false end
-if not b.Entity then return true end
-local aHit = forestHits[a.Entity] or false
-local bHit = forestHits[b.Entity] or false
-if not aHit and bHit then return true end
-if aHit and not bHit then return false end
-if not a.Entity.RootPart then return false end
-if not b.Entity.RootPart then return true end
-local selfpos = entitylib.character.RootPart.Position
-local distA = (a.Entity.RootPart.Position - selfpos).Magnitude
-local distB = (b.Entity.RootPart.Position - selfpos).Magnitude
-return distA < distB
-end
-}
-local ProjectileAimbot = vape.Categories.Blatant:CreateModule({
-Name = 'HIYOKOProjectileAimbot',
-Function = function(callback)
-if callback then
-if not hasSolver() then
-notif('ProjectileAimbot', 'prediction.SolveTrajectory missing', 8, 'alert')
-ProjectileAimbot:Toggle()
-return
-end
-resetForestTracking()
-old = bedwars.ProjectileController.calculateImportantLaunchValues
-bedwars.ProjectileController.calculateImportantLaunchValues = function(self, projmeta, worldmeta, origin, shootpos)
-local ok, res = pcall(function()
-if not projmeta then return old(self, projmeta, worldmeta, origin, shootpos) end
-local pos = shootpos or self:getLaunchPosition(origin)
-if not pos then return old(self, projmeta, worldmeta, origin, shootpos) end
-local meta = projmeta.getProjectileMeta and projmeta:getProjectileMeta()
-if not meta then return old(self, projmeta, worldmeta, origin, shootpos) end
-local projName = ''
-if type(projmeta.projectileType) == 'function' then
-local okp, n = pcall(projmeta.projectileType, 'arrow')
-projName = okp and tostring(n) or ''
-elseif type(projmeta.projectile) == 'string' then
-projName = projmeta.projectile
-end
-if projName:find('splash_potion') then
-if not Potions.Enabled then return old(self, projmeta, worldmeta, origin, shootpos) end
-elseif (not OtherProjectiles.Enabled) and not projName:find('arrow') then
-return old(self, projmeta, worldmeta, origin, shootpos)
-end
-if table.find(Blacklist.ListEnabled or {}, ((projName == 'glue_trap' or projName == 'glue_projectile') and 'gloop' or projName)) then
-return old(self, projmeta, worldmeta, origin, shootpos)
-end
+	local TargetPart, Targets, Range, Distance, HorizontalPrediction, VerticalPrediction, OtherProjectiles, AutoCharge, TargetMode, PingOffset
+	local Potions, MiloCheck, AimToggle
+	local Blacklist, CircleObject, CircleColor, CircleTransparency, CircleThickness, CircleFilled
+	local old, circleConn
+	local rayCheck = RaycastParams.new()
+	rayCheck.FilterType = Enum.RaycastFilterType.Include
+	local arcCheck = RaycastParams.new()
+	arcCheck.FilterType = Enum.RaycastFilterType.Exclude
 
--- CAITLYN MODE LOGIC
-local plr
-if TargetMode.Value == 'Caitlyn' then
-local Kit = bedwars.Store and bedwars.Store:getState().Kit
-local Contract = Kit and Kit.activeContract
-local contractTarget = nil
+	local function refreshFilter()
+		local map = workspace:FindFirstChild('Map')
+		if map then
+			rayCheck.FilterDescendantsInstances = {map}
+			return true
+		end
+		rayCheck.FilterDescendantsInstances = {}
+		return false
+	end
 
-if Contract and Contract.target then
-for _, v in entitylib.List do
-if v.Player and v.Player.UserId == Contract.target.UserId and v.Targetable and v.RootPart and v.Health > 0 then
-if (v.RootPart.Position - pos).Magnitude <= Range.Value * 3 then
-if not Targets.Walls.Enabled or not entitylib.Wallcheck(pos, v.RootPart.Position, true, v) then
-contractTarget = v
-break
-end
-end
-end
-end
-end
+	local function bowConst()
+		local bc = bedwars.BowConstantsTable
+		if type(bc) == 'table' and bc.RelX then return bc end
+		return {RelX = 0.8, RelY = -0.6, RelZ = 0}
+	end
 
-if contractTarget then
-plr = contractTarget
-else
-plr = entitylib.EntityMouse({
-Part = 'RootPart',
-Range = Range.Value * 3,
-Players = Targets.Players.Enabled,
-NPCs = Targets.NPCs.Enabled,
-Wallcheck = Targets.Walls.Enabled,
-Origin = pos,
-Sort = sortmethods.Distance
-})
-end
-else
-plr = entitylib.EntityMouse({
-Part = 'RootPart',
-Range = Range.Value * 3,
-Players = Targets.Players.Enabled,
-NPCs = Targets.NPCs.Enabled,
-Wallcheck = Targets.Walls.Enabled,
-Origin = pos,
-Sort = sortmethods[TargetMode.Value]
-})
-end
+	local function hasSolver()
+		return type(prediction) == 'table' and type(prediction.SolveTrajectory) == 'function'
+	end
 
-if not plr or not plr.Character or not plr.RootPart then
-return old(self, projmeta, worldmeta, origin, shootpos)
-end
-local partName = TargetPart.Value == 'Dynamic' and (isHeadshotProjectile(store.hand and store.hand.tool and store.hand.tool.Name) and 'Head' or 'RootPart') or TargetPart.Value
-local aimPart = getTargetPart(plr, partName)
-if not aimPart then return old(self, projmeta, worldmeta, origin, shootpos) end
-local lifetime = meta.predictionLifetimeSec or meta.lifetimeSec or 3
-local gravity = (meta.gravitationalAcceleration or 196.2) * (projmeta.gravityMultiplier or 1)
-local projSpeed = (meta.launchVelocity or 100) * (projmeta.velocityMultiplier or 1)
-local offsetpos = pos + (projName == 'owl_projectile' and Vector3.zero or (projmeta.fromPositionOffset or Vector3.zero))
-local playerGravity = workspace.Gravity
-local balloons = plr.Character:GetAttribute('InflatedBalloons')
-if balloons and balloons > 0 then
-playerGravity = workspace.Gravity * (1 - (balloons >= 4 and 1.2 or balloons >= 3 and 1 or 0.975))
-end
-if plr.Character.PrimaryPart and plr.Character.PrimaryPart:FindFirstChild('rbxassetid://8200754399') then
-playerGravity = 6
-end
-if plr.Player and plr.Player:GetAttribute('IsOwlTarget') then
-for _, owl in collectionService:GetTagged('Owl') do
-if owl:GetAttribute('Target') == plr.Player.UserId and owl:GetAttribute('Status') == 2 then
-playerGravity = 0
-end
-end
-end
-local bc = bowConst()
-local rel = projName == 'owl_projectile' and Vector3.zero or Vector3.new(bc.RelX, bc.RelY, bc.RelZ)
-local newlook = CFrame.new(offsetpos, aimPart.Position) * CFrame.new(rel)
-refreshFilter()
-local targetVel = aimPart.AssemblyLinearVelocity
-local predictedVel = Vector3.new(
-targetVel.X * HorizontalPrediction.Value,
-targetVel.Y * VerticalPrediction.Value,
-targetVel.Z * HorizontalPrediction.Value
-)
-local pingSec = PingOffset.Value / 1000
-local targetPos = aimPart.Position + (targetVel * pingSec)
-local calc, _, travel = prediction.SolveTrajectory(
-newlook.p, projSpeed * (AimToggle.Enabled and 1 or (projmeta.velocityMultiplier or 1)), gravity, targetPos,
-projName == 'telepearl' and Vector3.zero or predictedVel,
-playerGravity, plr.HipHeight, plr.Jumping and 42.6 or nil, rayCheck,
-plr.Humanoid.FloorMaterial == Enum.Material.Air or math.abs(targetVel.Y) > 0.01,
-plr.RootPart.Position, plr.RootPart, nil, true
-)
-if not calc or not travel or travel > lifetime then return old(self, projmeta, worldmeta, origin, shootpos) end
-if Targets.Walls.Enabled and travel then
-local ignore = {gameCamera, lplr.Character}
-for _, e in entitylib.List do
-if e.Character then table.insert(ignore, e.Character) end
-end
-arcCheck.FilterDescendantsInstances = ignore
-if not prediction.IsTrajectoryClear(newlook.p, calc - newlook.p, gravity, travel, arcCheck) then
-return old(self, projmeta, worldmeta, origin, shootpos)
-end
-end
-store.hitchance.ProjectileAimbot = {Value = 1, Clock = tick()}
-targetinfo.Targets[plr] = os.clock() + 1
-return {
-initialVelocity = CFrame.new(newlook.Position, calc).LookVector * projSpeed,
-positionFrom = offsetpos,
-deltaT = lifetime,
-gravitationalAcceleration = gravity,
-drawDurationSeconds = AutoCharge.Enabled and (projmeta.drawDurationSeconds or meta.maxStrengthChargeSec or 1) or (projmeta.drawDurationSeconds or 0)
-}
-end)
-if ok then return res end
-return old(self, projmeta, worldmeta, origin, shootpos)
-end
-ProjectileAimbot:Clean(vapeEvents.EntityDamageEvent.Event:Connect(function(dmg)
-if dmg.fromEntity == lplr.Character and dmg.entityInstance then
-local targetEnt = nil
-for _, ent in entitylib.List do
-if ent.Character == dmg.entityInstance then
-targetEnt = ent
-break
-end
-end
-if targetEnt and not forestHits[targetEnt] then
-forestHits[targetEnt] = true
-forestHitCount += 1
-if forestHitCount >= forestMaxHits then
-resetForestTracking()
-end
-end
-end
-end))
-else
-if old then
-bedwars.ProjectileController.calculateImportantLaunchValues = old
-old = nil
-end
-resetForestTracking()
-end
-end,
-Tooltip = 'Silently adjusts your aim towards the enemy'
-})
-Targets = ProjectileAimbot:CreateTargets({Players = true, Walls = true})
-local methods = {'Distance', 'Health', 'Forest', 'Caitlyn'}
-for i in sortmethods do
-if not table.find(methods, i) then table.insert(methods, i) end
-end
-TargetPart = ProjectileAimbot:CreateDropdown({Name = 'Part', List = {'RootPart', 'Head', 'Torso', 'Left arm', 'Right arm', 'Left leg', 'Right leg', 'Random', 'Dynamic'}, Tooltip = 'Dynamic aims at the head with headshot-capable bows, including tactical bows and Archer, and at the body with everything else'})
-Range = ProjectileAimbot:CreateSlider({Name = 'FOV', Min = 1, Max = 334, Default = 334, Suffix = ' blocks', Function = function(val) if CircleObject then CircleObject.Radius = val * 3 end end})
-Distance = ProjectileAimbot:CreateSlider({Name = 'Distance', Min = 1, Max = 334, Default = 334, Suffix = function(val) return val == 1 and 'block' or 'blocks' end, Tooltip = 'Maximum enemy distance from you'})
-ProjectileAimbot:CreateToggle({
-Name = 'Range Circle',
-Function = function(callback)
-if callback then
-CircleObject = Drawing.new('Circle')
-CircleObject.Filled = CircleFilled.Enabled
-CircleObject.Color = Color3.fromHSV(CircleColor.Hue, CircleColor.Sat, CircleColor.Value)
-CircleObject.Position = getMouseOrigin()
-CircleObject.Radius = Range.Value * 3
-CircleObject.NumSides = 100
-CircleObject.Thickness = CircleThickness.Value
-CircleObject.Transparency = 1 - CircleTransparency.Value
-CircleObject.Visible = ProjectileAimbot.Enabled
-else
-pcall(function() CircleObject.Visible = false; CircleObject:Remove() end)
-CircleObject = nil
-end
-CircleColor.Object.Visible = callback
-CircleTransparency.Object.Visible = callback
-CircleThickness.Object.Visible = callback
-CircleFilled.Object.Visible = callback
-end
-})
-CircleColor = ProjectileAimbot:CreateColorSlider({Name = 'Circle Color', Function = function(h, s, v) if CircleObject then CircleObject.Color = Color3.fromHSV(h, s, v) end end, Darker = true, Visible = false})
-CircleTransparency = ProjectileAimbot:CreateSlider({Name = 'Transparency', Min = 0, Max = 1, Decimal = 10, Function = function(val) if CircleObject then CircleObject.Transparency = 1 - val end end, Darker = true, Default = 0.5, Visible = false})
-CircleThickness = ProjectileAimbot:CreateSlider({Name = 'Thickness', Min = 1, Max = 10, Decimal = 10, Function = function(val) if CircleObject then CircleObject.Thickness = val end end, Darker = true, Default = 1, Visible = false, Tooltip = 'How wide the circle outline is, has no effect while Circle Filled is on'})
-CircleFilled = ProjectileAimbot:CreateToggle({Name = 'Circle Filled', Function = function(callback) if CircleObject then CircleObject.Filled = callback end end, Darker = true, Visible = false})
-HorizontalPrediction = ProjectileAimbot:CreateSlider({Name = 'Horizontal Prediction', Min = 0, Max = 5, Default = 0.97, Decimal = 100})
-VerticalPrediction = ProjectileAimbot:CreateSlider({Name = 'Vertical Prediction', Min = 0, Max = 5, Default = 0.97, Decimal = 100})
-OtherProjectiles = ProjectileAimbot:CreateToggle({Name = 'Other Projectiles', Default = true, Tooltip = 'Aims everything that is not an arrow or a splash potion'})
-Potions = ProjectileAimbot:CreateToggle({Name = 'Shoot pots', Default = true, Tooltip = 'Aims heal, poison and sleep splash potions, separate from Other Projectiles'})
-Blacklist = ProjectileAimbot:CreateTextList({Name = 'Blacklist', Default = {'telepearl'}})
-MiloCheck = ProjectileAimbot:CreateToggle({Name = 'Milo check', Default = true, Tooltip = 'Skips Milo players while they are disguised as a block'})
-AutoCharge = ProjectileAimbot:CreateToggle({Name = 'Auto Charge', Default = false, Tooltip = 'Fully charges your bow, allowing your projectile to deal more damage'})
-AimToggle = ProjectileAimbot:CreateToggle({Name = 'Aim change', Default = true, Tooltip = 'Changes your trajectory to match charge percentage.'})
-PingOffset = ProjectileAimbot:CreateSlider({Name = 'Ping Offset', Min = 0, Max = 200, Default = 0, Suffix = 'ms', Tooltip = 'Compensates for server latency by predicting target position further ahead'})
-TargetMode = ProjectileAimbot:CreateDropdown({Name = 'Target Mode', List = methods, Default = 'Distance', Tooltip = 'Distance - closest target\nHealth - lowest HP target\nForest - targets players you havent hit yet, resets after 5 hits\nCaitlyn - targets contract, falls back to nearest if contract is dead'})
+	local function isHeadshotProjectile(itemType)
+		return itemType and (itemType:find('headhunter', 1, true) or itemType:find('tactical', 1, true) or store.equippedKit == 'archer')
+	end
+
+	local targetLimbs = {
+		Torso = {'UpperTorso', 'LowerTorso'},
+		['Left arm'] = {'LeftUpperArm', 'LeftLowerArm', 'LeftHand'},
+		['Right arm'] = {'RightUpperArm', 'RightLowerArm', 'RightHand'},
+		['Left leg'] = {'LeftUpperLeg', 'LeftLowerLeg', 'LeftFoot'},
+		['Right leg'] = {'RightUpperLeg', 'RightLowerLeg', 'RightFoot'}
+	}
+	local limbOrder = {'Head', 'Torso', 'Left arm', 'Right arm', 'Left leg', 'Right leg'}
+	local randomLimb = setmetatable({}, {__mode = 'k'})
+
+	local function getTargetPart(ent, mode)
+		if mode == 'Random' and ent.Character then
+			local pick = randomLimb[ent.Character]
+			if not pick or tick() > pick.Clock then
+				pick = {Value = limbOrder[math.random(1, #limbOrder)], Clock = tick() + 1}
+				randomLimb[ent.Character] = pick
+			end
+			mode = pick.Value
+		end
+		if mode == 'Head' then
+			return (ent.Character and ent.Character:FindFirstChild('Head')) or ent.Head or ent.RootPart
+		end
+		local limbs = targetLimbs[mode]
+		if limbs and ent.Character then
+			for _, v in limbs do
+				local part = ent.Character:FindFirstChild(v)
+				if part then return part end
+			end
+		end
+		return ent.RootPart
+	end
+
+	local function getMouseOrigin()
+		return inputService.TouchEnabled and gameCamera.ViewportSize / 2 or inputService:GetMouseLocation()
+	end
+
+	local forestHits = {}
+	local forestHitCount = 0
+	local forestMaxHits = 5
+	local function resetForestTracking()
+		forestHits = {}
+		forestHitCount = 0
+	end
+
+	local sortmethods = {
+		Distance = function(a, b)
+			if not a.Entity or not a.Entity.RootPart then return false end
+			if not b.Entity or not b.Entity.RootPart then return true end
+			local selfpos = entitylib.character.RootPart.Position
+			local distA = (a.Entity.RootPart.Position - selfpos).Magnitude
+			local distB = (b.Entity.RootPart.Position - selfpos).Magnitude
+			return distA < distB
+		end,
+		Health = function(a, b)
+			if not a.Entity then return false end
+			if not b.Entity then return true end
+			return (a.Entity.Health or 0) < (b.Entity.Health or 0)
+		end,
+		Forest = function(a, b)
+			if not a.Entity then return false end
+			if not b.Entity then return true end
+			local aHit = forestHits[a.Entity] or false
+			local bHit = forestHits[b.Entity] or false
+			if not aHit and bHit then return true end
+			if aHit and not bHit then return false end
+			if not a.Entity.RootPart then return false end
+			if not b.Entity.RootPart then return true end
+			local selfpos = entitylib.character.RootPart.Position
+			local distA = (a.Entity.RootPart.Position - selfpos).Magnitude
+			local distB = (b.Entity.RootPart.Position - selfpos).Magnitude
+			return distA < distB
+		end
+	}
+
+	local ProjectileAimbot
+	ProjectileAimbot = vape.Categories.Blatant:CreateModule({
+		Name = 'AEROProjectileAimbot',
+		Function = function(callback)
+			if callback then
+				if not hasSolver() then
+					notif('ProjectileAimbot', 'prediction.SolveTrajectory missing', 8, 'alert')
+					ProjectileAimbot:Toggle()
+					return
+				end
+				resetForestTracking()
+				if CircleObject then
+					CircleObject.Visible = true
+				end
+
+				old = bedwars.ProjectileController.calculateImportantLaunchValues
+				bedwars.ProjectileController.calculateImportantLaunchValues = function(self, projmeta, worldmeta, origin, shootpos)
+					local ok, res = pcall(function()
+						if not projmeta then return old(self, projmeta, worldmeta, origin, shootpos) end
+						local pos = shootpos or self:getLaunchPosition(origin)
+						if not pos then return old(self, projmeta, worldmeta, origin, shootpos) end
+						local meta = projmeta.getProjectileMeta and projmeta:getProjectileMeta()
+						if not meta then return old(self, projmeta, worldmeta, origin, shootpos) end
+
+						local projName = ''
+						if type(projmeta.projectileType) == 'function' then
+							local okp, n = pcall(projmeta.projectileType, 'arrow')
+							projName = okp and tostring(n) or ''
+						elseif type(projmeta.projectile) == 'string' then
+							projName = projmeta.projectile
+						end
+
+						if projName:find('splash_potion') then
+							if not Potions.Enabled then return old(self, projmeta, worldmeta, origin, shootpos) end
+						elseif (not OtherProjectiles.Enabled) and not projName:find('arrow') then
+							return old(self, projmeta, worldmeta, origin, shootpos)
+						end
+
+						if table.find(Blacklist.ListEnabled or {}, ((projName == 'glue_trap' or projName == 'glue_projectile') and 'gloop' or projName)) then
+							return old(self, projmeta, worldmeta, origin, shootpos)
+						end
+
+						local plr
+						if TargetMode.Value == 'Caitlyn' then
+							local Kit = bedwars.Store and bedwars.Store:getState().Kit
+							local Contract = Kit and Kit.activeContract
+							local contractTarget = nil
+
+							if Contract and Contract.target then
+								for _, v in entitylib.List do
+									if v.Player and v.Player.UserId == Contract.target.UserId and v.Targetable and v.RootPart and (v.Health or 100) > 0 then
+										if (v.RootPart.Position - pos).Magnitude <= (Distance and Distance.Value * 3 or Range.Value * 3) then
+											if not Targets.Walls.Enabled or not entitylib.Wallcheck(pos, v.RootPart.Position, true, v) then
+												contractTarget = v
+												break
+											end
+										end
+									end
+								end
+							end
+
+							if contractTarget then
+								plr = contractTarget
+							else
+								plr = entitylib.EntityMouse({
+									Part = 'RootPart',
+									Range = Range.Value * 3,
+									Players = Targets.Players.Enabled,
+									NPCs = Targets.NPCs.Enabled,
+									Wallcheck = Targets.Walls.Enabled,
+									Origin = pos,
+									Sort = sortmethods.Distance
+								})
+							end
+						else
+							plr = entitylib.EntityMouse({
+								Part = 'RootPart',
+								Range = Range.Value * 3,
+								Players = Targets.Players.Enabled,
+								NPCs = Targets.NPCs.Enabled,
+								Wallcheck = Targets.Walls.Enabled,
+								Origin = pos,
+								Sort = sortmethods[TargetMode.Value] or sortmethods.Distance
+							})
+						end
+
+						if not plr or not plr.Character or not plr.RootPart then
+							return old(self, projmeta, worldmeta, origin, shootpos)
+						end
+
+						if Distance and (plr.RootPart.Position - pos).Magnitude > Distance.Value * 3 then
+							return old(self, projmeta, worldmeta, origin, shootpos)
+						end
+
+						local partName = TargetPart.Value == 'Dynamic' and (isHeadshotProjectile(store.hand and store.hand.tool and store.hand.tool.Name) and 'Head' or 'RootPart') or TargetPart.Value
+						local aimPart = getTargetPart(plr, partName)
+						if not aimPart then return old(self, projmeta, worldmeta, origin, shootpos) end
+
+						local lifetime = meta.predictionLifetimeSec or meta.lifetimeSec or 3
+						local gravity = (meta.gravitationalAcceleration or 196.2) * (projmeta.gravityMultiplier or 1)
+						local projSpeed = (meta.launchVelocity or 100) * (projmeta.velocityMultiplier or 1)
+						local offsetpos = pos + (projName == 'owl_projectile' and Vector3.zero or (projmeta.fromPositionOffset or Vector3.zero))
+
+						local playerGravity = workspace.Gravity
+						local balloons = plr.Character:GetAttribute('InflatedBalloons')
+						if balloons and balloons > 0 then
+							playerGravity = workspace.Gravity * (1 - (balloons >= 4 and 1.2 or balloons >= 3 and 1 or 0.975))
+						end
+						if plr.Character.PrimaryPart and plr.Character.PrimaryPart:FindFirstChild('rbxassetid://8200754399') then
+							playerGravity = 6
+						end
+						if plr.Player and plr.Player:GetAttribute('IsOwlTarget') then
+							for _, owl in collectionService:GetTagged('Owl') do
+								if owl:GetAttribute('Target') == plr.Player.UserId and owl:GetAttribute('Status') == 2 then
+									playerGravity = 0
+								end
+							end
+						end
+
+						local bc = bowConst()
+						local rel = projName == 'owl_projectile' and Vector3.zero or Vector3.new(bc.RelX, bc.RelY, bc.RelZ)
+						local newlook = CFrame.new(offsetpos, aimPart.Position) * CFrame.new(rel)
+						refreshFilter()
+
+						local targetVel = aimPart.AssemblyLinearVelocity
+						local predictedVel = Vector3.new(
+							targetVel.X * HorizontalPrediction.Value,
+							targetVel.Y * VerticalPrediction.Value,
+							targetVel.Z * HorizontalPrediction.Value
+						)
+						local pingSec = PingOffset.Value / 1000
+						local targetPos = aimPart.Position + (targetVel * pingSec)
+						local effectiveSpeed = projSpeed * (AimToggle.Enabled and 1 or (projmeta.velocityMultiplier or 1))
+						local isAirborne = (plr.Humanoid and plr.Humanoid.FloorMaterial == Enum.Material.Air) or math.abs(targetVel.Y) > 0.01
+
+						local calc, _, travel = prediction.SolveTrajectory(
+							newlook.Position, effectiveSpeed, gravity, targetPos,
+							projName == 'telepearl' and Vector3.zero or predictedVel,
+							playerGravity, plr.HipHeight, plr.Jumping and 42.6 or nil, rayCheck,
+							isAirborne, plr.RootPart.Position, plr.RootPart, nil, true
+						)
+						if not calc or not travel or travel > lifetime then return old(self, projmeta, worldmeta, origin, shootpos) end
+
+						if Targets.Walls.Enabled and travel then
+							local ignore = {gameCamera, lplr.Character}
+							for _, e in entitylib.List do
+								if e.Character then table.insert(ignore, e.Character) end
+							end
+							arcCheck.FilterDescendantsInstances = ignore
+							local dir = calc - newlook.Position
+							if dir.Magnitude > 0.01 and not prediction.IsTrajectoryClear(newlook.Position, dir.Unit * effectiveSpeed, gravity, travel, arcCheck) then
+								return old(self, projmeta, worldmeta, origin, shootpos)
+							end
+						end
+
+						store.hitchance = store.hitchance or {}
+						store.hitchance.ProjectileAimbot = {Value = 1, Clock = tick()}
+						if targetinfo and targetinfo.Targets then
+							targetinfo.Targets[plr] = os.clock() + 1
+						end
+
+						return {
+							initialVelocity = CFrame.new(newlook.Position, calc).LookVector * projSpeed,
+							positionFrom = offsetpos,
+							deltaT = lifetime,
+							gravitationalAcceleration = gravity,
+							drawDurationSeconds = AutoCharge.Enabled and (projmeta.drawDurationSeconds or meta.maxStrengthChargeSec or 1) or (projmeta.drawDurationSeconds or 0)
+						}
+					end)
+					if ok then return res end
+					return old(self, projmeta, worldmeta, origin, shootpos)
+				end
+
+				ProjectileAimbot:Clean(vapeEvents.EntityDamageEvent.Event:Connect(function(dmg)
+					if dmg.fromEntity == lplr.Character and dmg.entityInstance then
+						local targetEnt = nil
+						for _, ent in entitylib.List do
+							if ent.Character == dmg.entityInstance then
+								targetEnt = ent
+								break
+							end
+						end
+						if targetEnt and not forestHits[targetEnt] then
+							forestHits[targetEnt] = true
+							forestHitCount += 1
+							if forestHitCount >= forestMaxHits then
+								resetForestTracking()
+							end
+						end
+					end
+				end))
+			else
+				if old then
+					bedwars.ProjectileController.calculateImportantLaunchValues = old
+					old = nil
+				end
+				if CircleObject then
+					CircleObject.Visible = false
+				end
+				resetForestTracking()
+			end
+		end,
+		Tooltip = 'Silently adjusts your aim towards the enemy'
+	})
+
+	Targets = ProjectileAimbot:CreateTargets({Players = true, Walls = true})
+
+	local methods = {'Distance', 'Health', 'Forest', 'Caitlyn'}
+	for i in sortmethods do
+		if not table.find(methods, i) then table.insert(methods, i) end
+	end
+
+	TargetPart = ProjectileAimbot:CreateDropdown({
+		Name = 'Part',
+		List = {'RootPart', 'Head', 'Torso', 'Left arm', 'Right arm', 'Left leg', 'Right leg', 'Random', 'Dynamic'},
+		Tooltip = 'Dynamic aims at the head with headshot-capable bows, including tactical bows and Archer, and at the body with everything else'
+	})
+
+	Range = ProjectileAimbot:CreateSlider({
+		Name = 'FOV',
+		Min = 1,
+		Max = 334,
+		Default = 334,
+		Suffix = ' blocks',
+		Function = function(val)
+			if CircleObject then CircleObject.Radius = val * 3 end
+		end
+	})
+
+	Distance = ProjectileAimbot:CreateSlider({
+		Name = 'Distance',
+		Min = 1,
+		Max = 334,
+		Default = 334,
+		Suffix = function(val) return val == 1 and 'block' or 'blocks' end,
+		Tooltip = 'Maximum enemy distance from you'
+	})
+
+	ProjectileAimbot:CreateToggle({
+		Name = 'Range Circle',
+		Function = function(callback)
+			if callback and Drawing then
+				CircleObject = Drawing.new('Circle')
+				CircleObject.Filled = CircleFilled and CircleFilled.Enabled or false
+				CircleObject.Color = CircleColor and Color3.fromHSV(CircleColor.Hue, CircleColor.Sat, CircleColor.Value) or Color3.new(1, 1, 1)
+				CircleObject.Position = getMouseOrigin()
+				CircleObject.Radius = Range.Value * 3
+				CircleObject.NumSides = 100
+				CircleObject.Thickness = CircleThickness and CircleThickness.Value or 1
+				CircleObject.Transparency = 1 - (CircleTransparency and CircleTransparency.Value or 0.5)
+				CircleObject.Visible = ProjectileAimbot.Enabled
+				if circleConn then circleConn:Disconnect() end
+				circleConn = runService.RenderStepped:Connect(function()
+					if CircleObject then
+						CircleObject.Position = getMouseOrigin()
+						CircleObject.Visible = ProjectileAimbot.Enabled
+					end
+				end)
+			else
+				if circleConn then
+					circleConn:Disconnect()
+					circleConn = nil
+				end
+				if CircleObject then
+					pcall(function()
+						CircleObject.Visible = false
+						CircleObject:Remove()
+					end)
+					CircleObject = nil
+				end
+			end
+			if CircleColor and CircleColor.Object then CircleColor.Object.Visible = callback end
+			if CircleTransparency and CircleTransparency.Object then CircleTransparency.Object.Visible = callback end
+			if CircleThickness and CircleThickness.Object then CircleThickness.Object.Visible = callback end
+			if CircleFilled and CircleFilled.Object then CircleFilled.Object.Visible = callback end
+		end
+	})
+
+	CircleColor = ProjectileAimbot:CreateColorSlider({
+		Name = 'Circle Color',
+		Function = function(h, s, v)
+			if CircleObject then CircleObject.Color = Color3.fromHSV(h, s, v) end
+		end,
+		Darker = true,
+		Visible = false
+	})
+
+	CircleTransparency = ProjectileAimbot:CreateSlider({
+		Name = 'Transparency',
+		Min = 0,
+		Max = 1,
+		Decimal = 10,
+		Function = function(val)
+			if CircleObject then CircleObject.Transparency = 1 - val end
+		end,
+		Darker = true,
+		Default = 0.5,
+		Visible = false
+	})
+
+	CircleThickness = ProjectileAimbot:CreateSlider({
+		Name = 'Thickness',
+		Min = 1,
+		Max = 10,
+		Decimal = 10,
+		Function = function(val)
+			if CircleObject then CircleObject.Thickness = val end
+		end,
+		Darker = true,
+		Default = 1,
+		Visible = false,
+		Tooltip = 'How wide the circle outline is, has no effect while Circle Filled is on'
+	})
+
+	CircleFilled = ProjectileAimbot:CreateToggle({
+		Name = 'Circle Filled',
+		Function = function(callback)
+			if CircleObject then CircleObject.Filled = callback end
+		end,
+		Darker = true,
+		Visible = false
+	})
+
+	HorizontalPrediction = ProjectileAimbot:CreateSlider({
+		Name = 'Horizontal Prediction',
+		Min = 0,
+		Max = 5,
+		Default = 0.97,
+		Decimal = 100
+	})
+
+	VerticalPrediction = ProjectileAimbot:CreateSlider({
+		Name = 'Vertical Prediction',
+		Min = 0,
+		Max = 5,
+		Default = 0.97,
+		Decimal = 100
+	})
+
+	OtherProjectiles = ProjectileAimbot:CreateToggle({
+		Name = 'Other Projectiles',
+		Default = true,
+		Tooltip = 'Aims everything that is not an arrow or a splash potion'
+	})
+
+	Potions = ProjectileAimbot:CreateToggle({
+		Name = 'Shoot pots',
+		Default = true,
+		Tooltip = 'Aims heal, poison and sleep splash potions, separate from Other Projectiles'
+	})
+
+	Blacklist = ProjectileAimbot:CreateTextList({
+		Name = 'Blacklist',
+		Default = {'telepearl'}
+	})
+
+	MiloCheck = ProjectileAimbot:CreateToggle({
+		Name = 'Milo check',
+		Default = true,
+		Tooltip = 'Skips Milo players while they are disguised as a block'
+	})
+
+	AutoCharge = ProjectileAimbot:CreateToggle({
+		Name = 'Auto Charge',
+		Default = false,
+		Tooltip = 'Fully charges your bow, allowing your projectile to deal more damage'
+	})
+
+	AimToggle = ProjectileAimbot:CreateToggle({
+		Name = 'Aim change',
+		Default = true,
+		Tooltip = 'Changes your trajectory to match charge percentage.'
+	})
+
+	PingOffset = ProjectileAimbot:CreateSlider({
+		Name = 'Ping Offset',
+		Min = 0,
+		Max = 200,
+		Default = 0,
+		Suffix = 'ms',
+		Tooltip = 'Compensates for server latency by predicting target position further ahead'
+	})
+
+	TargetMode = ProjectileAimbot:CreateDropdown({
+		Name = 'Target Mode',
+		List = methods,
+		Default = 'Distance',
+		Tooltip = 'Distance - closest target\nHealth - lowest HP target\nForest - targets players you havent hit yet, resets after 5 hits\nCaitlyn - targets contract, falls back to nearest if contract is dead'
+	})
 end)
