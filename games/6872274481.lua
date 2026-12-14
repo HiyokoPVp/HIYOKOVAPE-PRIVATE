@@ -5007,6 +5007,73 @@ run(function()
         end
     end
 
+    local _sharedCalcLaunch = nil
+    local _calcLaunchPatchers = {}
+    local _calcLaunchOrder = {'ProjectileAimbot', 'HIYOKOProjectileAimBot'}
+    local _calcLaunchDepth = 0
+
+    getgenv().registerProjectileLaunchPatch = function(key, fn)
+        _calcLaunchPatchers[key] = fn
+        if not _sharedCalcLaunch and bedwars.ProjectileController then
+            _sharedCalcLaunch = bedwars.ProjectileController.calculateImportantLaunchValues
+        end
+        if not bedwars.ProjectileController then return end
+        bedwars.ProjectileController.calculateImportantLaunchValues = function(self, projmeta, worldmeta, origin, shootpos)
+            if _calcLaunchDepth > 0 then
+                if _sharedCalcLaunch then
+                    return _sharedCalcLaunch(self, projmeta, worldmeta, origin, shootpos)
+                end
+                return nil
+            end
+            _calcLaunchDepth += 1
+            local origFn = function(...)
+                if _sharedCalcLaunch then
+                    return _sharedCalcLaunch(...)
+                end
+                return nil
+            end
+            local finalResult = nil
+            for _, k in _calcLaunchOrder do
+                local patcher = _calcLaunchPatchers[k]
+                if patcher then
+                    local ok, res = pcall(patcher, origFn, self, projmeta, worldmeta, origin, shootpos)
+                    if ok and res ~= nil then
+                        finalResult = res
+                        break
+                    end
+                end
+            end
+            if finalResult == nil then
+                for k, patcher in _calcLaunchPatchers do
+                    if k ~= 'ProjectileAimbot' and k ~= 'HIYOKOProjectileAimBot' then
+                        local ok, res = pcall(patcher, origFn, self, projmeta, worldmeta, origin, shootpos)
+                        if ok and res ~= nil then
+                            finalResult = res
+                            break
+                        end
+                    end
+                end
+            end
+            _calcLaunchDepth -= 1
+            if finalResult ~= nil then
+                return finalResult
+            end
+            if _sharedCalcLaunch then
+                return _sharedCalcLaunch(self, projmeta, worldmeta, origin, shootpos)
+            end
+        end
+    end
+
+    getgenv().unregisterProjectileLaunchPatch = function(key)
+        _calcLaunchPatchers[key] = nil
+        if not next(_calcLaunchPatchers) then
+            if bedwars.ProjectileController and _sharedCalcLaunch then
+                bedwars.ProjectileController.calculateImportantLaunchValues = _sharedCalcLaunch
+            end
+            _sharedCalcLaunch = nil
+        end
+    end
+
     local FastBreak
     local Time
     local BedCheck
@@ -5711,11 +5778,10 @@ run(function()
 					ProjectileAimbot:Clean(cursorRenderConnection)
 				end
 
-				old = bedwars.ProjectileController.calculateImportantLaunchValues
-				bedwars.ProjectileController.calculateImportantLaunchValues = function(...)
+				getgenv().registerProjectileLaunchPatch('ProjectileAimbot', function(origFn, ...)
 					local self, projmeta, worldmeta, origin, shootpos = ...
 					local originPos = entitylib.isAlive and (shootpos or (entitylib.character and entitylib.character.RootPart and entitylib.character.RootPart.Position)) or Vector3.zero
-					if not originPos then return old(...) end
+					if not originPos then return nil end
 
 					local plr = entitylib.EntityMouse({
 						Part = 'RootPart',
@@ -5738,12 +5804,12 @@ run(function()
 						paLockedTarget = nil
 						paLeadStart = 0
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 					
 					if not shouldPAWork() then
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 
 					local targetBodyPart = nil
@@ -5772,22 +5838,22 @@ run(function()
 					end
 					if not targetBodyPart then
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 					local dist = (targetBodyPart.Position - originPos).Magnitude
 					if dist > Range.Value then
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 					local pos = shootpos or self:getLaunchPosition(origin)
 					if not pos then
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 					local projectileName = projmeta.projectile or ""
 					if isBlacklisted(projectileName) then
 						wasHovering = false
-						return old(...)
+						return nil
 					end
 					refreshRayCheck()
 					local meta = projmeta:getProjectileMeta()
@@ -5815,7 +5881,7 @@ run(function()
 
 					local paMinScalar = tonumber(sourceMeta and sourceMeta.minStrengthScalar) or 1
 					local baseSpeed = tonumber(overrides.launchVelocityOverride) or tonumber(meta.launchVelocity) or 100
-					local nativeValues = old(...)
+					local nativeValues = origFn(...)
 					local projSpeed
 					local customDrawDuration
 					local offsetpos
@@ -5971,10 +6037,10 @@ run(function()
 						}
 					end
 					wasHovering = false
-					return old(...)
-				end
+					return nil
+				end)
 			else
-				bedwars.ProjectileController.calculateImportantLaunchValues = old
+				getgenv().unregisterProjectileLaunchPatch('ProjectileAimbot')
 				paLockedTarget = nil
 				paLeadStart = 0
 				wasHovering = false
@@ -24973,11 +25039,11 @@ run(function()
 
 	local ProjectileAimbot
 	ProjectileAimbot = vape.Categories.Blatant:CreateModule({
-		Name = 'AEROProjectileAimbot',
+		Name = 'HIYOKOProjectileAimBot',
 		Function = function(callback)
 			if callback then
 				if not hasSolver() then
-					notif('ProjectileAimbot', 'prediction.SolveTrajectory missing', 8, 'alert')
+					notif('HIYOKOProjectileAimBot', 'prediction.SolveTrajectory missing', 8, 'alert')
 					ProjectileAimbot:Toggle()
 					return
 				end
@@ -24986,14 +25052,13 @@ run(function()
 					CircleObject.Visible = true
 				end
 
-				old = bedwars.ProjectileController.calculateImportantLaunchValues
-				bedwars.ProjectileController.calculateImportantLaunchValues = function(self, projmeta, worldmeta, origin, shootpos)
+				getgenv().registerProjectileLaunchPatch('HIYOKOProjectileAimBot', function(origFn, self, projmeta, worldmeta, origin, shootpos)
 					local ok, res = pcall(function()
-						if not projmeta then return old(self, projmeta, worldmeta, origin, shootpos) end
+						if not projmeta then return nil end
 						local pos = shootpos or self:getLaunchPosition(origin)
-						if not pos then return old(self, projmeta, worldmeta, origin, shootpos) end
+						if not pos then return nil end
 						local meta = projmeta.getProjectileMeta and projmeta:getProjectileMeta()
-						if not meta then return old(self, projmeta, worldmeta, origin, shootpos) end
+						if not meta then return nil end
 
 						local projName = ''
 						if type(projmeta.projectileType) == 'function' then
@@ -25004,13 +25069,13 @@ run(function()
 						end
 
 						if projName:find('splash_potion') then
-							if not Potions.Enabled then return old(self, projmeta, worldmeta, origin, shootpos) end
+							if not Potions.Enabled then return nil end
 						elseif (not OtherProjectiles.Enabled) and not projName:find('arrow') then
-							return old(self, projmeta, worldmeta, origin, shootpos)
+							return nil
 						end
 
 						if table.find(Blacklist.ListEnabled or {}, ((projName == 'glue_trap' or projName == 'glue_projectile') and 'gloop' or projName)) then
-							return old(self, projmeta, worldmeta, origin, shootpos)
+							return nil
 						end
 
 						local plr
@@ -25058,16 +25123,16 @@ run(function()
 						end
 
 						if not plr or not plr.Character or not plr.RootPart then
-							return old(self, projmeta, worldmeta, origin, shootpos)
+							return nil
 						end
 
 						if Distance and (plr.RootPart.Position - pos).Magnitude > Distance.Value * 3 then
-							return old(self, projmeta, worldmeta, origin, shootpos)
+							return nil
 						end
 
 						local partName = TargetPart.Value == 'Dynamic' and (isHeadshotProjectile(store.hand and store.hand.tool and store.hand.tool.Name) and 'Head' or 'RootPart') or TargetPart.Value
 						local aimPart = getTargetPart(plr, partName)
-						if not aimPart then return old(self, projmeta, worldmeta, origin, shootpos) end
+						if not aimPart then return nil end
 
 						local lifetime = meta.predictionLifetimeSec or meta.lifetimeSec or 3
 						local gravity = (meta.gravitationalAcceleration or 196.2) * (projmeta.gravityMultiplier or 1)
@@ -25112,7 +25177,7 @@ run(function()
 							playerGravity, plr.HipHeight, plr.Jumping and 42.6 or nil, rayCheck,
 							isAirborne, plr.RootPart.Position, plr.RootPart, nil, true
 						)
-						if not calc or not travel or travel > lifetime then return old(self, projmeta, worldmeta, origin, shootpos) end
+						if not calc or not travel or travel > lifetime then return nil end
 
 						if Targets.Walls.Enabled and travel then
 							local ignore = {gameCamera, lplr.Character}
@@ -25122,7 +25187,7 @@ run(function()
 							arcCheck.FilterDescendantsInstances = ignore
 							local dir = calc - newlook.Position
 							if dir.Magnitude > 0.01 and not prediction.IsTrajectoryClear(newlook.Position, dir.Unit * effectiveSpeed, gravity, travel, arcCheck) then
-								return old(self, projmeta, worldmeta, origin, shootpos)
+								return nil
 							end
 						end
 
@@ -25141,8 +25206,8 @@ run(function()
 						}
 					end)
 					if ok then return res end
-					return old(self, projmeta, worldmeta, origin, shootpos)
-				end
+					return nil
+				end)
 
 				ProjectileAimbot:Clean(vapeEvents.EntityDamageEvent.Event:Connect(function(dmg)
 					if dmg.fromEntity == lplr.Character and dmg.entityInstance then
@@ -25163,10 +25228,7 @@ run(function()
 					end
 				end))
 			else
-				if old then
-					bedwars.ProjectileController.calculateImportantLaunchValues = old
-					old = nil
-				end
+				getgenv().unregisterProjectileLaunchPatch('HIYOKOProjectileAimBot')
 				if CircleObject then
 					CircleObject.Visible = false
 				end
