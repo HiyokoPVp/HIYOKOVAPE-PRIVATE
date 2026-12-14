@@ -24960,7 +24960,7 @@ return distA < distB
 end
 }
 local ProjectileAimbot = vape.Categories.Blatant:CreateModule({
-Name = 'ProjectileAimbot',
+Name = 'HIYOKOProjectileAimbot',
 Function = function(callback)
 if callback then
 if not hasSolver() then
