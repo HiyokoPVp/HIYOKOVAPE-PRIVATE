@@ -25423,3 +25423,548 @@ run(function()
 		Tooltip = 'Distance - closest target\nHealth - lowest HP target\nForest - targets players you havent hit yet, resets after 5 hits\nCaitlyn - targets contract, falls back to nearest if contract is dead'
 	})
 end)
+
+run(function()
+	local ProjectileMouseAssist
+	local Targets
+	local SortMethod
+	local AimPart
+	local ViewMode
+	local AimSpeed
+	local SmoothnessToggle
+	local Smoothness
+	local Distance
+	local FOV
+	local FOVCircle
+	local ClickAim
+	local PriorityMode
+	local ShopCheck
+	local ShakeToggle
+	local ShakeAmount
+	local OtherProjectiles
+	local Blacklist
+	local PredictHorizontal
+	local PredictVertical
+
+	local moveMouse = mousemoverel or (Input and Input.MoveMouse)
+	local projRayCheck = RaycastParams.new()
+	projRayCheck.FilterType = Enum.RaycastFilterType.Include
+
+	local lockedTarget = nil
+	local lastValidTarget = nil
+	local lastValidTime = 0
+	local GRACE_PERIOD = 0.15
+	local rng = Random.new()
+	local shakeTime = 0
+	local shakeSeed = rng:NextNumber() * 1000
+	local fovDrawing = nil
+	local fovConn = nil
+
+	local function getAimAlpha(speedVal, smoothVal, dt)
+		local baseAlpha = math.clamp(speedVal * 0.025, 0.005, 0.98)
+		if smoothVal then
+			local smoothFactor = math.max(1 - ((smoothVal - 1) / 9) * 0.85, 0.05)
+			baseAlpha = baseAlpha * smoothFactor
+		end
+		return 1 - (1 - baseAlpha) ^ (dt * 60)
+	end
+
+	local function isBlacklisted(projType)
+		local key = (projType == 'glue_trap' or projType == 'glue_projectile') and 'gloop' or tostring(projType or '')
+		for _, black in ipairs(Blacklist and Blacklist.ListEnabled or {}) do
+			if key:find(black, 1, true) then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function getHeldProjectileInfo()
+		local tool = store.hand and store.hand.tool
+		if not tool then return nil end
+		local itemType = tool.Name
+		local itemMeta = bedwars.ItemMeta and bedwars.ItemMeta[itemType]
+		local source = itemMeta and itemMeta.projectileSource
+		if not source or not source.projectileType then return nil end
+
+		local ammo = itemType
+		if source.ammoItemTypes and #source.ammoItemTypes > 0 then
+			ammo = nil
+			for _, item in invItems() do
+				if table.find(source.ammoItemTypes, item.itemType) then
+					ammo = item.itemType
+					break
+				end
+			end
+		end
+		if not ammo then return nil end
+
+		local projType = source.projectileType
+		if type(projType) == 'function' then
+			local ok, res = pcall(projType, ammo)
+			if not ok then return nil end
+			projType = res
+		end
+		if type(projType) ~= 'string' then return nil end
+
+		local isArrow = source.ammoItemTypes and table.find(source.ammoItemTypes, 'arrow') ~= nil
+		local isHeadhunter = itemType:lower():find('headhunter', 1, true) ~= nil
+		if not OtherProjectiles.Enabled and not isArrow and not isHeadhunter and not projType:find('arrow', 1, true) then
+			return nil
+		end
+		if isBlacklisted(projType) then
+			return nil
+		end
+
+		local projMeta = bedwars.ProjectileMeta and bedwars.ProjectileMeta[projType]
+		if not projMeta or type(projMeta.launchVelocity) ~= 'number' then
+			return nil
+		end
+
+		return tool, projType, projMeta, source
+	end
+
+	local function getClosestPartToCursor(character)
+		local mousePos = inputService.TouchEnabled and (gameCamera.ViewportSize / 2) or inputService:GetMouseLocation()
+		local mouseRay = gameCamera:ViewportPointToRay(mousePos.X, mousePos.Y, 0)
+		local bestAngle = math.huge
+		local bestPart = nil
+		local partNames = {
+			'Head', 'UpperTorso', 'LowerTorso', 'HumanoidRootPart',
+			'LeftUpperArm', 'RightUpperArm', 'LeftLowerArm', 'RightLowerArm',
+			'LeftUpperLeg', 'RightUpperLeg', 'LeftLowerLeg', 'RightLowerLeg',
+			'LeftFoot', 'RightFoot', 'LeftHand', 'RightHand'
+		}
+		for _, partName in partNames do
+			local part = character:FindFirstChild(partName)
+			if part then
+				local dirToPart = (part.Position - mouseRay.Origin).Unit
+				local angle = math.acos(math.clamp(mouseRay.Direction:Dot(dirToPart), -1, 1))
+				if angle < bestAngle then
+					bestAngle = angle
+					bestPart = part
+				end
+			end
+		end
+		return bestPart
+	end
+
+	local function getTargetPart(ent, tool, projType)
+		local val = AimPart.Value
+		if val == 'Dynamic' then
+			local itemType = tostring(tool and tool.Name or ''):lower()
+			local isHH = itemType:find('headhunter', 1, true) or tostring(projType or ''):lower():find('headhunter', 1, true)
+			if isHH and ent.Character and ent.Character:FindFirstChild('Head') then
+				return ent.Character.Head
+			end
+			return ent.RootPart
+		elseif val == 'Head' then
+			return (ent.Character and ent.Character:FindFirstChild('Head')) or ent.RootPart
+		elseif val == 'Torso' then
+			return (ent.Character and (ent.Character:FindFirstChild('UpperTorso') or ent.Character:FindFirstChild('Torso'))) or ent.RootPart
+		elseif val == 'Closest' then
+			return (ent.Character and getClosestPartToCursor(ent.Character)) or ent.RootPart
+		end
+		return ent.RootPart
+	end
+
+	local function isEntValid(ent)
+		if not ent or not ent.RootPart or not ent.Character or not ent.Character.Parent then return false end
+		if not entitylib.isAlive or not entitylib.character or not entitylib.character.RootPart then return false end
+		local hum = ent.Character:FindFirstChildOfClass('Humanoid')
+		if not hum or hum.Health <= 0 then return false end
+		local dist = (ent.RootPart.Position - entitylib.character.RootPart.Position).Magnitude
+		if dist > Distance.Value then return false end
+		if not isEnemy(ent) then return false end
+		return true
+	end
+
+	local function runFOVCircle(state)
+		if fovConn then fovConn:Disconnect() fovConn = nil end
+		if fovDrawing then fovDrawing:Destroy() fovDrawing = nil end
+		if not state then return end
+
+		fovDrawing = Instance.new('Frame')
+		fovDrawing.Name = 'PMAFOVCircle'
+		fovDrawing.BackgroundTransparency = 1
+		fovDrawing.AnchorPoint = Vector2.new(0.5, 0.5)
+		fovDrawing.Visible = false
+		local stroke = Instance.new('UIStroke')
+		stroke.Thickness = 1
+		stroke.Color = Color3.fromRGB(255, 255, 255)
+		stroke.Parent = fovDrawing
+		local corner = Instance.new('UICorner')
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = fovDrawing
+		fovDrawing.Parent = vape.gui
+
+		fovConn = runService.RenderStepped:Connect(function()
+			if not fovDrawing or not FOV or not FOV.Value then return end
+			local shouldShow = ProjectileMouseAssist and ProjectileMouseAssist.Enabled and FOVCircle and FOVCircle.Enabled and (getHeldProjectileInfo() ~= nil)
+			fovDrawing.Visible = shouldShow
+			if shouldShow then
+				local mousePos = inputService.TouchEnabled and (gameCamera.ViewportSize / 2) or inputService:GetMouseLocation()
+				fovDrawing.Position = UDim2.fromOffset(mousePos.X, mousePos.Y)
+				fovDrawing.Size = UDim2.fromOffset(FOV.Value * 2, FOV.Value * 2)
+			end
+		end)
+	end
+
+	ProjectileMouseAssist = vape.Categories.Combat:CreateModule({
+		Name = 'ProjectileMouseAssist',
+		Function = function(callback)
+			if callback then
+				if type(moveMouse) ~= 'function' then
+					notif('ProjectileMouseAssist', 'mousemoverel is not supported on this executor', 5, 'alert')
+					ProjectileMouseAssist:Toggle()
+					return
+				end
+
+				lockedTarget = nil
+				lastValidTarget = nil
+				lastValidTime = 0
+				shakeTime = 0
+				ProjectileMouseAssist:Clean(watchTargets())
+
+				if FOVCircle and FOVCircle.Enabled then
+					runFOVCircle(true)
+				end
+
+				local bindName = 'vapeProjectileMouseAssist'
+				ProjectileMouseAssist:Clean(function()
+					pcall(function() runService:UnbindFromRenderStep(bindName) end)
+				end)
+
+				runService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+					if not entitylib.isAlive or not entitylib.character or not entitylib.character.RootPart then
+						lockedTarget = nil
+						return
+					end
+
+					if ShopCheck and ShopCheck.Enabled and isGUIOpen() then
+						lockedTarget = nil
+						return
+					end
+
+					local inFirstPerson = isFirstPerson()
+					if ViewMode.Value == 'First Person' and not inFirstPerson then return end
+					if ViewMode.Value == 'Third Person' and inFirstPerson then return end
+
+					local tool, projType, projMeta, sourceMeta = getHeldProjectileInfo()
+					if not tool then
+						lockedTarget = nil
+						return
+					end
+
+					if ClickAim and ClickAim.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+						return
+					end
+
+					local ent = nil
+					if PriorityMode and PriorityMode.Enabled and lockedTarget then
+						if isEntValid(lockedTarget) then
+							ent = lockedTarget
+						else
+							lockedTarget = nil
+						end
+					end
+
+					if not ent then
+						local found = entitylib.EntityMouse({
+							Part = 'RootPart',
+							Range = FOV.Value,
+							Players = Targets.Players.Enabled,
+							NPCs = Targets.NPCs.Enabled,
+							Wallcheck = Targets.Walls.Enabled,
+							Sort = sortmethods[SortMethod.Value or 'Cursor'],
+							Origin = entitylib.character.RootPart.Position
+						})
+
+						if found and isEntValid(found) then
+							lastValidTarget = found
+							lastValidTime = tick()
+							ent = found
+						elseif lastValidTarget and (tick() - lastValidTime) < GRACE_PERIOD and isEntValid(lastValidTarget) then
+							ent = lastValidTarget
+						else
+							lastValidTarget = nil
+						end
+
+						if ent and PriorityMode and PriorityMode.Enabled then
+							lockedTarget = ent
+						end
+					end
+
+					if not ent then return end
+
+					targetinfo.Targets[ent] = tick() + 1
+
+					local targetPart = getTargetPart(ent, tool, projType)
+					local aimPosition = targetPart and targetPart.Position or ent.RootPart.Position
+					if projType:find('fireball', 1, true) then
+						aimPosition = splashAimPoint(ent.RootPart, ent.HipHeight) or aimPosition
+					end
+
+					local projSpeed = tonumber(projMeta.launchVelocity) or 100
+					local gravity = tonumber(projMeta.gravitationalAcceleration) or 196.2
+					if gravity < 1 then gravity = 0 end
+
+					local playerGravity = workspace.Gravity
+					local balloons = ent.Character and ent.Character:GetAttribute('InflatedBalloons')
+					if balloons and balloons > 0 then
+						playerGravity = balloonGravity(balloons, ent.Character)
+					end
+					if ent.Character and ent.Character.PrimaryPart and ent.Character.PrimaryPart:FindFirstChild('rbxassetid://8200754399') then
+						playerGravity = 6
+					end
+
+					local rawVel = (projType == 'telepearl') and Vector3.zero or (ent.RootPart.AssemblyLinearVelocity or Vector3.zero)
+					local solverVel = Vector3.new(
+						rawVel.X * (PredictHorizontal.Value / 100),
+						rawVel.Y * (PredictVertical.Value / 100),
+						rawVel.Z * (PredictHorizontal.Value / 100)
+					)
+					local tHum = ent.Character and ent.Character:FindFirstChildOfClass('Humanoid')
+					local airborne = (tHum and tHum.FloorMaterial == Enum.Material.Air) or math.abs(rawVel.Y) > 3
+
+					local map = workspace:FindFirstChild('Map')
+					if map then projRayCheck.FilterDescendantsInstances = {map} end
+
+					local bow = bedwars.BowConstantsTable or {}
+					local rel = sourceMeta and sourceMeta.relativeOverride
+					local rx, ry, rz = bow.RelX or 0.8, bow.RelY or -0.6, bow.RelZ or 0
+					if type(rel) == 'table' then
+						rx, ry, rz = rel.relX or 0, rel.relY or 0, rel.relZ or 0
+					end
+
+					local launchPos = entitylib.character.RootPart.Position
+					pcall(function()
+						local native = bedwars.ProjectileController:getLaunchPosition(tool)
+						if typeof(native) == 'Vector3' then
+							launchPos = native
+						end
+					end)
+					launchPos += Vector3.new(0, 2, 0)
+
+					local spawnPos = prediction.GetSpawnPosition(launchPos, aimPosition, rx, ry, rz)
+					local calc, _, flightTime = prediction.SolveTrajectory(
+						spawnPos, projSpeed, gravity,
+						aimPosition, solverVel,
+						playerGravity, ent.HipHeight,
+						ent.Jumping and 42.6 or nil,
+						projRayCheck, airborne,
+						ent.RootPart.Position, ent.RootPart,
+						nil, true
+					)
+
+					local lifetime = tonumber(projMeta.predictionLifetimeSec) or tonumber(projMeta.lifetimeSec) or 3
+					if not calc or not flightTime or flightTime > lifetime or (calc - spawnPos).Magnitude <= 0.01 then
+						return
+					end
+
+					local shotDir = (calc - spawnPos).Unit
+					local camPos = gameCamera.CFrame.Position
+					local reach = (camPos - launchPos).Magnitude * (bow.CameraMultiplier or 10)
+					local fromCam = launchPos - camPos
+					local along = fromCam:Dot(shotDir)
+					local disc = along * along - (fromCam:Dot(fromCam) - reach * reach)
+					local worldLookPoint = calc
+
+					if disc >= 0 then
+						local ahead = launchPos + shotDir * (-along + math.sqrt(disc))
+						local unit = (ahead - camPos).Unit
+						local lift = bow.YTargetOffset or 0.05
+						local k = lift * unit.Y
+						local scale = k + math.sqrt(math.max(k * k - lift * lift + 1, 0))
+						local look = unit * scale - Vector3.new(0, lift, 0)
+						if look.Magnitude > 0.01 then
+							worldLookPoint = camPos + look.Unit * 100
+						end
+					end
+
+					local screenPos, onScreen = gameCamera:WorldToViewportPoint(worldLookPoint)
+					if not onScreen or screenPos.Z <= 0 then return end
+
+					local currentMouse = (inputService.MouseBehavior == Enum.MouseBehavior.LockCenter)
+						and (gameCamera.ViewportSize / 2)
+						or inputService:GetMouseLocation()
+					local delta = Vector2.new(screenPos.X, screenPos.Y) - currentMouse
+
+					local smoothVal = (SmoothnessToggle and SmoothnessToggle.Enabled and Smoothness) and Smoothness.Value or nil
+					local alpha = getAimAlpha(AimSpeed.Value, smoothVal, dt)
+					local move = delta * alpha
+
+					if ShakeToggle and ShakeToggle.Enabled and ShakeAmount.Value > 0 then
+						shakeTime += dt
+						local amount = math.clamp(ShakeAmount.Value / 10, 0, 1) * 3
+						move += Vector2.new(
+							math.noise(shakeTime * 11, shakeSeed, 0) * amount,
+							math.noise(shakeSeed, shakeTime * 13, 0) * amount
+						)
+					end
+
+					if move.Magnitude > 0.1 then
+						moveMouse(move.X, move.Y)
+					end
+				end)
+			else
+				lockedTarget = nil
+				lastValidTarget = nil
+				shakeTime = 0
+				runFOVCircle(false)
+			end
+		end,
+		Tooltip = 'aims toward predicted projectile trajectory using mousemoverel'
+	})
+
+	Targets = ProjectileMouseAssist:CreateTargets({
+		Players = true,
+		NPCs = true,
+		Walls = true
+	})
+
+	SortMethod = ProjectileMouseAssist:CreateDropdown({
+		Name = 'Target Mode',
+		List = getSortList({'Cursor', 'Distance', 'Damage'}),
+		Default = 'Cursor'
+	})
+
+	AimPart = ProjectileMouseAssist:CreateDropdown({
+		Name = 'Aim Part',
+		List = {'Dynamic', 'RootPart', 'Torso', 'Head', 'Closest'},
+		Default = 'Dynamic'
+	})
+
+	ViewMode = ProjectileMouseAssist:CreateDropdown({
+		Name = 'View Mode',
+		List = {'First Person', 'Third Person', 'Both'},
+		Default = 'Both'
+	})
+
+	AimSpeed = ProjectileMouseAssist:CreateSlider({
+		Name = 'Aim Speed',
+		Min = 1,
+		Max = 20,
+		Default = 8,
+		Tooltip = 'how fast mousemoverel tracks the predicted point'
+	})
+
+	SmoothnessToggle = ProjectileMouseAssist:CreateToggle({
+		Name = 'Smoothness',
+		Default = true,
+		Function = function(callback)
+			if Smoothness then Smoothness.Object.Visible = callback end
+		end
+	})
+
+	Smoothness = ProjectileMouseAssist:CreateSlider({
+		Name = 'Smoothness Amount',
+		Min = 1,
+		Max = 10,
+		Default = 5,
+		Darker = true
+	})
+
+	Distance = ProjectileMouseAssist:CreateSlider({
+		Name = 'Distance',
+		Min = 10,
+		Max = 500,
+		Default = 150,
+		Suffix = function(val)
+			return val == 1 and 'stud' or 'studs'
+		end
+	})
+
+	FOV = ProjectileMouseAssist:CreateSlider({
+		Name = 'FOV',
+		Min = 1,
+		Max = 1000,
+		Default = 300
+	})
+
+	FOVCircle = ProjectileMouseAssist:CreateToggle({
+		Name = 'FOV Circle',
+		Default = false,
+		Function = function(call)
+			if ProjectileMouseAssist.Enabled then
+				runFOVCircle(call)
+			end
+		end
+	})
+
+	PredictHorizontal = ProjectileMouseAssist:CreateSlider({
+		Name = 'Horizontal Prediction',
+		Min = 0,
+		Max = 300,
+		Default = 100,
+		Suffix = '%'
+	})
+
+	PredictVertical = ProjectileMouseAssist:CreateSlider({
+		Name = 'Vertical Prediction',
+		Min = 0,
+		Max = 300,
+		Default = 100,
+		Suffix = '%'
+	})
+
+	OtherProjectiles = ProjectileMouseAssist:CreateToggle({
+		Name = 'Other Projectiles',
+		Default = true,
+		Function = function(call)
+			if Blacklist then Blacklist.Object.Visible = call end
+		end
+	})
+
+	Blacklist = ProjectileMouseAssist:CreateTextList({
+		Name = 'Blacklist',
+		Darker = true,
+		Default = {'telepearl'},
+		Visible = OtherProjectiles.Enabled
+	})
+
+	PriorityMode = ProjectileMouseAssist:CreateToggle({
+		Name = 'Priority Mode',
+		Default = false
+	})
+
+	ClickAim = ProjectileMouseAssist:CreateToggle({
+		Name = 'Click Aim',
+		Default = true,
+		Tooltip = 'only aims while holding left click'
+	})
+
+	ShopCheck = ProjectileMouseAssist:CreateToggle({
+		Name = 'Shop Check',
+		Default = true
+	})
+
+	ShakeToggle = ProjectileMouseAssist:CreateToggle({
+		Name = 'Shake',
+		Default = false,
+		Function = function(callback)
+			if ShakeAmount then ShakeAmount.Object.Visible = callback end
+		end
+	})
+
+	ShakeAmount = ProjectileMouseAssist:CreateSlider({
+		Name = 'Shake Amount',
+		Min = 1,
+		Max = 10,
+		Default = 3,
+		Darker = true,
+		Visible = false
+	})
+
+	task.defer(function()
+		if Smoothness and Smoothness.Object then
+			Smoothness.Object.Visible = SmoothnessToggle and SmoothnessToggle.Enabled or false
+		end
+		if ShakeAmount and ShakeAmount.Object then
+			ShakeAmount.Object.Visible = ShakeToggle and ShakeToggle.Enabled or false
+		end
+		if Blacklist and Blacklist.Object then
+			Blacklist.Object.Visible = OtherProjectiles and OtherProjectiles.Enabled or false
+		end
+	end)
+end)
