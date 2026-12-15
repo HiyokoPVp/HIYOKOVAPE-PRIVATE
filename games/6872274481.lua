@@ -25021,6 +25021,28 @@ run(function()
 			if not b.Entity then return true end
 			return (a.Entity.Health or 0) < (b.Entity.Health or 0)
 		end,
+		Cursor = function(a, b)
+			if not a.Entity or not a.Entity.RootPart then return false end
+			if not b.Entity or not b.Entity.RootPart then return true end
+			local camera = gameCamera
+			local mousePos = getMouseOrigin()
+			local function screenDist(ent)
+				local rootPart = ent.RootPart
+				if not rootPart then return math.huge end
+				local screenPos, onScreen = camera:WorldToScreenPoint(rootPart.Position)
+				if not onScreen then return math.huge end
+				return (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
+			end
+			local distA = screenDist(a.Entity)
+			local distB = screenDist(b.Entity)
+			if distA == math.huge and distB == math.huge then
+				local selfpos = entitylib.character.RootPart.Position
+				local worldA = (a.Entity.RootPart.Position - selfpos).Magnitude
+				local worldB = (b.Entity.RootPart.Position - selfpos).Magnitude
+				return worldA < worldB
+			end
+			return distA < distB
+		end,
 		Forest = function(a, b)
 			if not a.Entity then return false end
 			if not b.Entity then return true end
@@ -25240,7 +25262,7 @@ run(function()
 
 	Targets = ProjectileAimbot:CreateTargets({Players = true, Walls = true})
 
-	local methods = {'Distance', 'Health', 'Forest', 'Caitlyn'}
+	local methods = {'Distance', 'Health', 'Cursor', 'Forest', 'Caitlyn'}
 	for i in sortmethods do
 		if not table.find(methods, i) then table.insert(methods, i) end
 	end
@@ -25420,7 +25442,7 @@ run(function()
 		Name = 'Target Mode',
 		List = methods,
 		Default = 'Distance',
-		Tooltip = 'Distance - closest target\nHealth - lowest HP target\nForest - targets players you havent hit yet, resets after 5 hits\nCaitlyn - targets contract, falls back to nearest if contract is dead'
+		Tooltip = 'Distance - closest target\nHealth - lowest HP target\nCursor - closest target to cursor\nForest - targets players you havent hit yet, resets after 5 hits\nCaitlyn - targets contract, falls back to nearest if contract is dead'
 	})
 end)
 
