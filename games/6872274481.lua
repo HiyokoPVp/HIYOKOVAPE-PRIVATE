@@ -26002,6 +26002,10 @@ run(function()
 	wallRayParams.FilterType = Enum.RaycastFilterType.Exclude
 
 	local autoRotateOverridden = false
+	local oldPlaceBlock = nil
+	local lastPlaceTime = 0
+	local lastUpPlaceTime = 0
+	local lastPlacedGrid = nil
 
 	local function roundToGrid(pos)
 		return Vector3.new(
@@ -26031,6 +26035,34 @@ run(function()
 		end
 	end
 
+	local function isActivelyPlacing()
+		if inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+			return true
+		end
+		return (os.clock() - lastPlaceTime) <= 0.35
+	end
+
+	local function isBuildingUp(targetGrid, underGrid, root, humanoid)
+		local ascending = humanoid.Jump
+			or root.AssemblyLinearVelocity.Y > 1.5
+			or (os.clock() - lastUpPlaceTime) <= 0.45
+
+		-- 足元より下に置こうとしている場合はブリッジ扱い（除外）
+		if targetGrid.Y < underGrid.Y then
+			return false
+		end
+
+		-- 足元と同じ高さで、上昇しておらず、下が空洞ならフラットなブリッジ扱い（除外）
+		if targetGrid.Y == underGrid.Y and not ascending then
+			local blockBelow = getBlockAtGrid(targetGrid - Vector3.new(0, GRID_SIZE, 0))
+			if blockBelow == nil then
+				return false
+			end
+		end
+
+		return ascending or targetGrid.Y > underGrid.Y or getBlockAtGrid(targetGrid - Vector3.new(0, GRID_SIZE, 0)) ~= nil
+	end
+
 	local function findTargetBuildGrid(root, humanoid)
 		local rootPos = root.Position
 		local feetY = rootPos.Y - (entitylib.character.HipHeight or 2) - 1
@@ -26055,7 +26087,7 @@ run(function()
 		local bestGrid = nil
 		local bestScore = -math.huge
 
-		-- 隣接するグリッド候補（前後左右 + 足元の1段上/同高度）を評価
+		-- ビルドアップ用のグリッド候補（同高度＋1段上）
 		local offsets = {
 			Vector3.new(GRID_SIZE, 0, 0),
 			Vector3.new(-GRID_SIZE, 0, 0),
@@ -26077,12 +26109,12 @@ run(function()
 				local lookDot = flatLook:Dot(dir)
 				local moveDot = moveDir.Magnitude > 0.01 and moveDir:Dot(dir) or 0
 
-				-- グリッド境界（1と2の間）でどちら側に寄りかかっているか
 				local leanBias = (GRID_SIZE * 0.5 - math.abs(candidate.X - rootPos.X)) / GRID_SIZE
 					+ (GRID_SIZE * 0.5 - math.abs(candidate.Z - rootPos.Z)) / GRID_SIZE
 
 				local isEmpty = getBlockAtGrid(candidate) == nil
-				local score = lookDot * 1.3 + moveDot * 0.9 + leanBias * 0.5 + (isEmpty and 0.4 or -0.5)
+				local placeMatch = (lastPlacedGrid and (candidate - lastPlacedGrid).Magnitude < GRID_SIZE * 1.1) and 0.35 or 0
+				local score = lookDot * 1.3 + moveDot * 0.9 + leanBias * 0.5 + (isEmpty and 0.4 or -0.5) + placeMatch
 
 				if score > bestScore then
 					bestScore = score
@@ -26091,18 +26123,37 @@ run(function()
 			end
 		end
 
-		-- 閾値以上の意図（カメラ向き・移動・寄りかかり）があるときだけターゲットを返す
 		if bestGrid and bestScore > (0.5 - seamThreshold) then
-			return bestGrid
+			return bestGrid, underGrid
 		end
 
-		return nil
+		return nil, underGrid
 	end
 
 	BetterBuilding = vape.Categories.World:CreateModule({
 		Name = 'BetterBuilding',
 		Function = function(callback)
 			if callback then
+				if bedwars and bedwars.BlockPlacer and not oldPlaceBlock then
+					oldPlaceBlock = bedwars.BlockPlacer.placeBlock
+					bedwars.BlockPlacer.placeBlock = function(self, gridPos, ...)
+						if BetterBuilding.Enabled and typeof(gridPos) == 'Vector3' then
+							lastPlaceTime = os.clock()
+							lastPlacedGrid = gridPos
+
+							if entitylib.isAlive and entitylib.character and entitylib.character.RootPart then
+								local root = entitylib.character.RootPart
+								local feetY = root.Position.Y - (entitylib.character.HipHeight or 2) - 1
+								local underGrid = roundToGrid(Vector3.new(root.Position.X, feetY, root.Position.Z))
+								if gridPos.Y >= underGrid.Y and (root.AssemblyLinearVelocity.Y > 1.5 or gridPos.Y > underGrid.Y) then
+									lastUpPlaceTime = os.clock()
+								end
+							end
+						end
+						return oldPlaceBlock(self, gridPos, ...)
+					end
+				end
+
 				BetterBuilding:Clean(runService.PreSimulation:Connect(function(dt)
 					if not entitylib.isAlive or not entitylib.character then
 						restoreAutoRotate()
@@ -26115,14 +26166,20 @@ run(function()
 						return
 					end
 
-					-- ブロックを持っていないときは通常の向きに戻す
-					if not (store.hand and store.hand.toolType == 'block') then
+					-- ブロックを持っていて、かつ実際に置いている最中だけ動作
+					if not (store.hand and store.hand.toolType == 'block') or not isActivelyPlacing() then
 						restoreAutoRotate()
 						return
 					end
 
-					local targetGrid = findTargetBuildGrid(root, humanoid)
+					local targetGrid, underGrid = findTargetBuildGrid(root, humanoid)
 					if not targetGrid then
+						restoreAutoRotate()
+						return
+					end
+
+					-- ビルドアップ中のみ適用（ブリッジは除外）
+					if not isBuildingUp(targetGrid, underGrid, root, humanoid) then
 						restoreAutoRotate()
 						return
 					end
@@ -26135,7 +26192,6 @@ run(function()
 					end
 					flatDir = flatDir.Unit
 
-					-- 体の向きをターゲットグリッドへ回転させる
 					humanoid.AutoRotate = false
 					autoRotateOverridden = true
 
@@ -26150,16 +26206,14 @@ run(function()
 					end
 
 					local newCFrame = root.CFrame:Lerp(targetRotCF, rotAlpha)
-					-- 位置は変えず回転のみ適用（Moveがオフのとき）
 					newCFrame = CFrame.new(rootPos) * newCFrame.Rotation
 
-					-- Moveオプションがオンなら物理的にCFrameでそのグリッド側へ少し寄せる
 					if MoveOption.Enabled then
-						local underGrid = roundToGrid(Vector3.new(rootPos.X, rootPos.Y, rootPos.Z))
+						local currentUnder = roundToGrid(Vector3.new(rootPos.X, rootPos.Y, rootPos.Z))
 						local safePoint = Vector3.new(
-							math.clamp(targetGrid.X, underGrid.X - GRID_SIZE * 0.42, underGrid.X + GRID_SIZE * 0.42),
+							math.clamp(targetGrid.X, currentUnder.X - GRID_SIZE * 0.42, currentUnder.X + GRID_SIZE * 0.42),
 							rootPos.Y,
-							math.clamp(targetGrid.Z, underGrid.Z - GRID_SIZE * 0.42, underGrid.Z + GRID_SIZE * 0.42)
+							math.clamp(targetGrid.Z, currentUnder.Z - GRID_SIZE * 0.42, currentUnder.Z + GRID_SIZE * 0.42)
 						)
 						local moveDelta = safePoint - rootPos
 						if moveDelta.Magnitude > 0.02 then
@@ -26179,13 +26233,20 @@ run(function()
 					root.CFrame = newCFrame
 				end))
 			else
+				if oldPlaceBlock and bedwars and bedwars.BlockPlacer then
+					bedwars.BlockPlacer.placeBlock = oldPlaceBlock
+					oldPlaceBlock = nil
+				end
+				lastPlaceTime = 0
+				lastUpPlaceTime = 0
+				lastPlacedGrid = nil
 				restoreAutoRotate()
 			end
 		end,
 		ExtraText = function()
 			return LegitMode.Enabled and 'Legit' or 'Blatant'
 		end,
-		Tooltip = 'Turns your character facing cleanly toward the grid you want to build on.'
+		Tooltip = 'Turns your body toward the target grid while building up (ignores flat bridging).'
 	})
 
 	LegitMode = BetterBuilding:CreateToggle({
