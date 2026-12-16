@@ -26271,4 +26271,66 @@ run(function()
 	})
 end)
 
+run(function()
+	local MyTP
+	local Transparency
+
+	local savedTransparencies = {}
+	local trackedCharacter = nil
+
+	local function restoreTransparencies()
+		for obj, origValue in savedTransparencies do
+			if obj and obj.Parent then
+				obj.Transparency = origValue
+			end
+		end
+		table.clear(savedTransparencies)
+		trackedCharacter = nil
+	end
+
+	MyTP = vape.Categories.Render:CreateModule({
+		Name = 'MyTP',
+		Function = function(callback)
+			if callback then
+				MyTP:Clean(runService.RenderStepped:Connect(function()
+					local char = lplr and lplr.Character
+					if not char then
+						return
+					end
+
+					if trackedCharacter ~= char then
+						table.clear(savedTransparencies)
+						trackedCharacter = char
+					end
+
+					local targetVal = Transparency.Value
+					for _, obj in char:GetDescendants() do
+						if (obj:IsA('BasePart') or obj:IsA('Decal') or obj:IsA('Texture')) and obj.Name ~= 'HumanoidRootPart' then
+							if savedTransparencies[obj] == nil then
+								savedTransparencies[obj] = obj.Transparency
+							end
+							obj.Transparency = targetVal
+						end
+					end
+				end))
+			else
+				restoreTransparencies()
+			end
+		end,
+		ExtraText = function()
+			return string.format('%.2f', Transparency.Value)
+		end,
+		Tooltip = 'Makes your own character transparent so you can see around you easier.'
+	})
+
+	Transparency = MyTP:CreateSlider({
+		Name = 'Transparency',
+		Min = 0,
+		Max = 1,
+		Default = 0.5,
+		Decimal = 100,
+		Tooltip = 'Transparency of your character (1 = completely invisible).'
+	})
+end)
+
 print("hi bye sorry skibidi toilet lOOOOOOOOOOOOOOOOL")
