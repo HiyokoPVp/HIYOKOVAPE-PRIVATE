@@ -25994,283 +25994,210 @@ end)
 run(function()
 	local BetterBuilding
 	local LegitMode
-	local MoveToggle
+	local MoveOption
 	local Sensitivity
-	local AntiDoublePlace
-	local RequireMouseDown
-	local BodyAlignWeight
 
 	local GRID_SIZE = 3
-	local oldPlaceBlock
-	local oldGetMouseInfo
-	local lastPlacedGrid
-	local lastPlacedTime = 0
-
 	local wallRayParams = RaycastParams.new()
 	wallRayParams.FilterType = Enum.RaycastFilterType.Exclude
-	wallRayParams.RespectCanCollide = true
 
-	local function isHoldingBlock()
-		return store.hand and store.hand.toolType == 'block'
+	local autoRotateOverridden = false
+
+	local function roundToGrid(pos)
+		return Vector3.new(
+			math.round(pos.X / GRID_SIZE) * GRID_SIZE,
+			math.round(pos.Y / GRID_SIZE) * GRID_SIZE,
+			math.round(pos.Z / GRID_SIZE) * GRID_SIZE
+		)
 	end
 
-	local function getFacingVector(root, hum)
-		local look = root.CFrame.LookVector * Vector3.new(1, 0, 1)
-		local lookUnit = look.Magnitude > 0.01 and look.Unit or Vector3.new(0, 0, -1)
-		local moveDir = hum and (hum.MoveDirection * Vector3.new(1, 0, 1)) or Vector3.zero
-		if moveDir.Magnitude > 0.05 then
-			local weight = BodyAlignWeight and (BodyAlignWeight.Value / 100) or 0.65
-			local blended = lookUnit * weight + moveDir.Unit * (1 - weight)
-			if blended.Magnitude > 0.01 then
-				return blended.Unit
-			end
-		end
-		return lookUnit
-	end
-
-	-- プレイヤーが乗っている / 寄っている Grid 1 と、境界反対側の Grid 2 を判定
-	local function analyzeGridSeam(root, hum)
-		local pos = root.Position
-		local fx = pos.X / GRID_SIZE
-		local fz = pos.Z / GRID_SIZE
-
-		local gx = math.round(fx)
-		local gz = math.round(fz)
-		local gy = math.round((pos.Y - (entitylib.character.HipHeight or 2) - 1.5) / GRID_SIZE)
-
-		local dx = fx - gx -- [-0.5, 0.5]
-		local dz = fz - gz -- [-0.5, 0.5]
-
-		-- 感度 (1〜10) に応じた境界検知幅 (0.12 〜 0.42 グリッド単位)
-		local sens = Sensitivity and Sensitivity.Value or 5
-		local seamThreshold = math.clamp(0.10 + (sens * 0.032), 0.10, 0.44)
-
-		local nearSeamX = (0.5 - math.abs(dx)) <= seamThreshold
-		local nearSeamZ = (0.5 - math.abs(dz)) <= seamThreshold
-
-		if not nearSeamX and not nearSeamZ then
+	local function getBlockAtGrid(gridPos)
+		if not (bedwars and bedwars.BlockController) then
 			return nil
 		end
+		local blockStore = bedwars.BlockController:getStore()
+		if not blockStore then
+			return nil
+		end
+		return blockStore:getBlockAt(gridPos)
+	end
 
-		local facing = getFacingVector(root, hum)
-		local primaryGrid = Vector3.new(gx, gy, gz)
-		local secondaryGrid = nil
-
-		-- X軸の境界に近い場合、体の向きが向いている側を Grid 1 とする
-		local chosenGx = gx
-		if nearSeamX then
-			local otherGx = gx + (dx >= 0 and 1 or -1)
-			local dirToCurrent = (gx * GRID_SIZE) - pos.X
-			local dirToOther = (otherGx * GRID_SIZE) - pos.X
-			-- 体の向きが otherGx 側を強く向いていればそちらを Grid 1、そうでなければ近い方/向いている方を優先
-			local leanScoreCurrent = facing.X * (dirToCurrent >= 0 and 1 or -1)
-			local leanScoreOther = facing.X * (dirToOther >= 0 and 1 or -1)
-			if math.abs(dx) > 0.35 and leanScoreOther > leanScoreCurrent + 0.15 then
-				chosenGx = otherGx
-				secondaryGrid = Vector3.new(gx, gy, gz)
-			else
-				chosenGx = gx
-				secondaryGrid = Vector3.new(otherGx, gy, gz)
+	local function restoreAutoRotate()
+		if autoRotateOverridden then
+			autoRotateOverridden = false
+			if entitylib.isAlive and entitylib.character and entitylib.character.Humanoid then
+				entitylib.character.Humanoid.AutoRotate = true
 			end
 		end
+	end
 
-		local chosenGz = gz
-		if nearSeamZ then
-			local otherGz = gz + (dz >= 0 and 1 or -1)
-			local dirToCurrent = (gz * GRID_SIZE) - pos.Z
-			local dirToOther = (otherGz * GRID_SIZE) - pos.Z
-			local leanScoreCurrent = facing.Z * (dirToCurrent >= 0 and 1 or -1)
-			local leanScoreOther = facing.Z * (dirToOther >= 0 and 1 or -1)
-			if math.abs(dz) > 0.35 and leanScoreOther > leanScoreCurrent + 0.15 then
-				chosenGz = otherGz
-				if not secondaryGrid then
-					secondaryGrid = Vector3.new(chosenGx, gy, gz)
-				end
-			else
-				chosenGz = gz
-				if not secondaryGrid then
-					secondaryGrid = Vector3.new(chosenGx, gy, otherGz)
-				end
-			end
+	local function findTargetBuildGrid(root, humanoid)
+		local rootPos = root.Position
+		local feetY = rootPos.Y - (entitylib.character.HipHeight or 2) - 1
+		local underGrid = roundToGrid(Vector3.new(rootPos.X, feetY, rootPos.Z))
+
+		local camLook = gameCamera and gameCamera.CFrame.LookVector or root.CFrame.LookVector
+		local flatLook = Vector3.new(camLook.X, 0, camLook.Z)
+		if flatLook.Magnitude > 0.01 then
+			flatLook = flatLook.Unit
+		else
+			flatLook = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z).Unit
 		end
 
-		primaryGrid = Vector3.new(chosenGx, gy, chosenGz)
+		local moveDir = Vector3.new(humanoid.MoveDirection.X, 0, humanoid.MoveDirection.Z)
+		if moveDir.Magnitude > 0.01 then
+			moveDir = moveDir.Unit
+		end
 
-		return {
-			primary = primaryGrid,
-			secondary = secondaryGrid,
-			nearSeamX = nearSeamX,
-			nearSeamZ = nearSeamZ,
-			facing = facing,
-			dx = dx,
-			dz = dz
+		local sens = Sensitivity.Value
+		local seamThreshold = math.clamp(0.12 + sens * 0.03, 0.12, 0.42)
+
+		local bestGrid = nil
+		local bestScore = -math.huge
+
+		-- 隣接するグリッド候補（前後左右 + 足元の1段上/同高度）を評価
+		local offsets = {
+			Vector3.new(GRID_SIZE, 0, 0),
+			Vector3.new(-GRID_SIZE, 0, 0),
+			Vector3.new(0, 0, GRID_SIZE),
+			Vector3.new(0, 0, -GRID_SIZE),
+			Vector3.new(GRID_SIZE, GRID_SIZE, 0),
+			Vector3.new(-GRID_SIZE, GRID_SIZE, 0),
+			Vector3.new(0, GRID_SIZE, GRID_SIZE),
+			Vector3.new(0, GRID_SIZE, -GRID_SIZE)
 		}
-	end
 
-	local function isAdjacentSeamGrid(a, b)
-		if not a or not b then return false end
-		local diff = a - b
-		if math.abs(diff.Y) > 1 then return false end
-		local horiz = math.abs(diff.X) + math.abs(diff.Z)
-		return horiz == 1 or (math.abs(diff.X) == 1 and math.abs(diff.Z) == 1)
-	end
+		for _, offset in offsets do
+			local candidate = underGrid + offset
+			local toCandidate = Vector3.new(candidate.X - rootPos.X, 0, candidate.Z - rootPos.Z)
+			local dist = toCandidate.Magnitude
 
-	local function installHooks()
-		if not oldPlaceBlock and bedwars.BlockPlacer and bedwars.BlockPlacer.placeBlock then
-			oldPlaceBlock = bedwars.BlockPlacer.placeBlock
-			bedwars.BlockPlacer.placeBlock = function(self, gridPos, ...)
-				if BetterBuilding and BetterBuilding.Enabled and entitylib.isAlive and isHoldingBlock() and typeof(gridPos) == 'Vector3' then
-					if not RequireMouseDown.Enabled or inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-						local root = entitylib.character.RootPart
-						local hum = entitylib.character.Humanoid
-						local seam = analyzeGridSeam(root, hum)
-						local now = tick()
+			if dist > 0.05 and dist <= GRID_SIZE * 1.45 then
+				local dir = toCandidate.Unit
+				local lookDot = flatLook:Dot(dir)
+				local moveDot = moveDir.Magnitude > 0.01 and moveDir:Dot(dir) or 0
 
-						if seam and seam.secondary then
-							-- 2個同時置き防止: 直前に別グリッドへ置いていた場合、反対側のグリッドへの設置をブロック
-							local window = LegitMode.Enabled and 0.11 or (0.12 + Sensitivity.Value * 0.015)
-							if AntiDoublePlace.Enabled and lastPlacedGrid and (now - lastPlacedTime) <= window then
-								if gridPos ~= lastPlacedGrid and isAdjacentSeamGrid(gridPos, lastPlacedGrid) then
-									return false
-								end
-							end
+				-- グリッド境界（1と2の間）でどちら側に寄りかかっているか
+				local leanBias = (GRID_SIZE * 0.5 - math.abs(candidate.X - rootPos.X)) / GRID_SIZE
+					+ (GRID_SIZE * 0.5 - math.abs(candidate.Z - rootPos.Z)) / GRID_SIZE
 
-							-- 体が Grid 1 に寄っているのに Grid 2 へ置こうとした場合、Grid 1 へ補正またはブロック
-							if gridPos.X == seam.secondary.X and gridPos.Z == seam.secondary.Z and math.abs(gridPos.Y - seam.primary.Y) <= 1 then
-								local redirected = Vector3.new(seam.primary.X, gridPos.Y, seam.primary.Z)
-								if not getPlacedBlock(redirected * GRID_SIZE) then
-									gridPos = redirected
-								elseif AntiDoublePlace.Enabled then
-									return false
-								end
-							end
-						end
+				local isEmpty = getBlockAtGrid(candidate) == nil
+				local score = lookDot * 1.3 + moveDot * 0.9 + leanBias * 0.5 + (isEmpty and 0.4 or -0.5)
 
-						lastPlacedGrid = gridPos
-						lastPlacedTime = now
-					end
+				if score > bestScore then
+					bestScore = score
+					bestGrid = candidate
 				end
-				return oldPlaceBlock(self, gridPos, ...)
 			end
 		end
 
-		if not oldGetMouseInfo and bedwars.BlockSelector and bedwars.BlockSelector.getMouseInfo then
-			oldGetMouseInfo = bedwars.BlockSelector.getMouseInfo
-			bedwars.BlockSelector.getMouseInfo = function(self, mode, args, ...)
-				local info = oldGetMouseInfo(self, mode, args, ...)
-				if BetterBuilding and BetterBuilding.Enabled and mode == 0 and info and typeof(info.placementPosition) == 'Vector3' then
-					if entitylib.isAlive and isHoldingBlock() then
-						if not RequireMouseDown.Enabled or inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-							local root = entitylib.character.RootPart
-							local hum = entitylib.character.Humanoid
-							local seam = analyzeGridSeam(root, hum)
-							if seam and seam.secondary then
-								local p = info.placementPosition
-								if p.X == seam.secondary.X and p.Z == seam.secondary.Z and math.abs(p.Y - seam.primary.Y) <= 1 then
-									local snapped = Vector3.new(seam.primary.X, p.Y, seam.primary.Z)
-									if not getPlacedBlock(snapped * GRID_SIZE) then
-										info.placementPosition = snapped
-									end
-								end
-							end
-						end
-					end
-				end
-				return info
-			end
+		-- 閾値以上の意図（カメラ向き・移動・寄りかかり）があるときだけターゲットを返す
+		if bestGrid and bestScore > (0.5 - seamThreshold) then
+			return bestGrid
 		end
-	end
 
-	local function removeHooks()
-		if oldPlaceBlock and bedwars.BlockPlacer then
-			bedwars.BlockPlacer.placeBlock = oldPlaceBlock
-			oldPlaceBlock = nil
-		end
-		if oldGetMouseInfo and bedwars.BlockSelector then
-			bedwars.BlockSelector.getMouseInfo = oldGetMouseInfo
-			oldGetMouseInfo = nil
-		end
+		return nil
 	end
 
 	BetterBuilding = vape.Categories.World:CreateModule({
 		Name = 'BetterBuilding',
 		Function = function(callback)
 			if callback then
-				lastPlacedGrid = nil
-				lastPlacedTime = 0
-				installHooks()
-
 				BetterBuilding:Clean(runService.PreSimulation:Connect(function(dt)
-					if not MoveToggle.Enabled then return end
-					if not entitylib.isAlive or not isHoldingBlock() then return end
-					if RequireMouseDown.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+					if not entitylib.isAlive or not entitylib.character then
+						restoreAutoRotate()
 						return
 					end
 
 					local root = entitylib.character.RootPart
-					local hum = entitylib.character.Humanoid
-					if not root or not hum then return end
-					if type(isnetworkowner) == 'function' and not isnetworkowner(root) then return end
+					local humanoid = entitylib.character.Humanoid
+					if not root or not humanoid then
+						return
+					end
 
-					local seam = analyzeGridSeam(root, hum)
-					if not seam then return end
+					-- ブロックを持っていないときは通常の向きに戻す
+					if not (store.hand and store.hand.toolType == 'block') then
+						restoreAutoRotate()
+						return
+					end
 
-					-- Grid 1 の中心寄りの安全位置へ寄せる目標座標を計算
-					local targetWorldCenter = seam.primary * GRID_SIZE
-					local curPos = root.Position
-					local offsetX = seam.nearSeamX and (targetWorldCenter.X - curPos.X) or 0
-					local offsetZ = seam.nearSeamZ and (targetWorldCenter.Z - curPos.Z) or 0
-					local moveVec = Vector3.new(offsetX, 0, offsetZ)
+					local targetGrid = findTargetBuildGrid(root, humanoid)
+					if not targetGrid then
+						restoreAutoRotate()
+						return
+					end
 
-					if moveVec.Magnitude < 0.05 then return end
+					local rootPos = root.Position
+					local flatDir = Vector3.new(targetGrid.X - rootPos.X, 0, targetGrid.Z - rootPos.Z)
+					if flatDir.Magnitude < 0.05 then
+						restoreAutoRotate()
+						return
+					end
+					flatDir = flatDir.Unit
 
+					-- 体の向きをターゲットグリッドへ回転させる
+					humanoid.AutoRotate = false
+					autoRotateOverridden = true
+
+					local targetRotCF = CFrame.lookAt(rootPos, rootPos + flatDir)
 					local sens = Sensitivity.Value
-					local stepDist
+
+					local rotAlpha
 					if LegitMode.Enabled then
-						-- Legitモード: 自然な歩行速度の範囲内で CFrame を少しずつ寄せる
-						local legitSpeed = 4 + (sens * 0.9)
-						stepDist = math.min(moveVec.Magnitude, legitSpeed * dt)
+						rotAlpha = math.clamp(dt * (3.5 + sens * 1.35), 0.02, 1)
 					else
-						-- Blatantモード: 感度に応じて素早く CFrame で Grid 1 へ寄せる
-						local snapFactor = math.clamp(0.25 + (sens * 0.07), 0.25, 0.95)
-						stepDist = moveVec.Magnitude * snapFactor
+						rotAlpha = math.clamp(0.45 + sens * 0.055, 0.45, 1)
 					end
 
-					local step = moveVec.Unit * stepDist
+					local newCFrame = root.CFrame:Lerp(targetRotCF, rotAlpha)
+					-- 位置は変えず回転のみ適用（Moveがオフのとき）
+					newCFrame = CFrame.new(rootPos) * newCFrame.Rotation
 
-					-- 壁やブロックへのめり込みを防ぐ Raycast チェック
-					wallRayParams.FilterDescendantsInstances = {lplr.Character, gameCamera}
-					wallRayParams.CollisionGroup = root.CollisionGroup
-					local hit = workspace:Raycast(curPos, step + moveVec.Unit * 0.6, wallRayParams)
-					if hit then
-						local safeDist = math.max((hit.Position - curPos).Magnitude - 0.8, 0)
-						if safeDist <= 0.01 then return end
-						step = moveVec.Unit * math.min(stepDist, safeDist)
+					-- Moveオプションがオンなら物理的にCFrameでそのグリッド側へ少し寄せる
+					if MoveOption.Enabled then
+						local underGrid = roundToGrid(Vector3.new(rootPos.X, rootPos.Y, rootPos.Z))
+						local safePoint = Vector3.new(
+							math.clamp(targetGrid.X, underGrid.X - GRID_SIZE * 0.42, underGrid.X + GRID_SIZE * 0.42),
+							rootPos.Y,
+							math.clamp(targetGrid.Z, underGrid.Z - GRID_SIZE * 0.42, underGrid.Z + GRID_SIZE * 0.42)
+						)
+						local moveDelta = safePoint - rootPos
+						if moveDelta.Magnitude > 0.02 then
+							local moveAlpha = LegitMode.Enabled
+								and math.clamp(dt * (2.5 + sens * 0.7), 0.01, 0.35)
+								or math.clamp(0.2 + sens * 0.06, 0.2, 0.85)
+							local step = moveDelta * moveAlpha
+
+							wallRayParams.FilterDescendantsInstances = {lplr.Character, gameCamera}
+							local hit = workspace:Raycast(rootPos, step.Unit * (step.Magnitude + 1.2), wallRayParams)
+							if not hit then
+								newCFrame += step
+							end
+						end
 					end
 
-					root.CFrame += step
+					root.CFrame = newCFrame
 				end))
 			else
-				removeHooks()
-				lastPlacedGrid = nil
+				restoreAutoRotate()
 			end
 		end,
 		ExtraText = function()
-			return LegitMode and (LegitMode.Enabled and 'Legit' or 'Blatant') or ''
+			return LegitMode.Enabled and 'Legit' or 'Blatant'
 		end,
-		Tooltip = 'prevents double block placement on grid seams and aligns you to the intended grid'
+		Tooltip = 'Turns your character facing cleanly toward the grid you want to build on.'
 	})
 
 	LegitMode = BetterBuilding:CreateToggle({
 		Name = 'Legit',
 		Default = true,
-		Tooltip = 'smooths CFrame movement and grid snapping to look natural'
+		Tooltip = 'Smoothly rotates your body toward the target grid instead of snapping.'
 	})
 
-	MoveToggle = BetterBuilding:CreateToggle({
+	MoveOption = BetterBuilding:CreateToggle({
 		Name = 'Move',
-		Default = true,
-		Tooltip = 'physically nudges your character with CFrame toward the intended grid so you do not fall off seams'
+		Default = false,
+		Tooltip = 'Also physically nudges your character toward the target grid via CFrame.'
 	})
 
 	Sensitivity = BetterBuilding:CreateSlider({
@@ -26279,29 +26206,6 @@ run(function()
 		Max = 10,
 		Default = 6,
 		Decimal = 10,
-		Tooltip = 'controls seam detection range and how strongly it pulls/snaps to Grid 1'
+		Tooltip = 'Controls rotation responsiveness and grid lock sensitivity.'
 	})
-
-	BodyAlignWeight = BetterBuilding:CreateSlider({
-		Name = 'Body Facing Weight',
-		Min = 0,
-		Max = 100,
-		Default = 65,
-		Suffix = '%',
-		Tooltip = 'how much your body direction vs movement direction decides Grid 1 vs Grid 2'
-	})
-
-	AntiDoublePlace = BetterBuilding:CreateToggle({
-		Name = 'Anti Double Place',
-		Default = true,
-		Tooltip = 'blocks placing a second block on the adjacent grid cell at the same time'
-	})
-
-	RequireMouseDown = BetterBuilding:CreateToggle({
-		Name = 'Require Mouse Down',
-		Default = false,
-		Tooltip = 'only activates while holding left click'
-	})
-
-	vape:Clean(removeHooks)
 end)
