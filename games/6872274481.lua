@@ -26333,4 +26333,166 @@ run(function()
 	})
 end)
 
+run(function()
+    local FakeLag
+    local MinLatency
+    local MaxLatency
+    local ShowDesync
+    
+    --// Executor Compatibility Check
+    local setfflag = setfflag or (getgenv and getgenv().setfflag)
+    local fflagSupported = type(setfflag) == "function"
+    
+    --// State
+    local IsPaused = false
+    local NextToggleTime = 0
+    local LastToggleTime = 0
+    local CurrentInterval = 0
+    local LastServerCFrame = nil
+    
+    --// Desync Ghost Setup
+    local GhostPart = Instance.new("Part")
+    GhostPart.Name = "FakeLag_DesyncGhost"
+    GhostPart.Size = Vector3.new(2, 5, 1)
+    GhostPart.Transparency = 0.7
+    GhostPart.Color = Color3.fromRGB(255, 80, 80)
+    GhostPart.CanCollide = false
+    GhostPart.Anchored = true
+    GhostPart.Material = Enum.Material.Neon
+    GhostPart.Shape = Enum.PartType.Block
+    Instance.new("UICorner", GhostPart).CornerRadius = UDim.new(0, 4)
+    
+    local GhostLabel = Instance.new("BillboardGui")
+    GhostLabel.Size = UDim2.fromOffset(100, 30)
+    GhostLabel.StudsOffset = Vector3.new(0, 3, 0)
+    GhostLabel.AlwaysOnTop = true
+    GhostLabel.Parent = GhostPart
+    
+    local GhostText = Instance.new("TextLabel")
+    GhostText.Size = UDim2.fromScale(1, 1)
+    GhostText.BackgroundTransparency = 1
+    GhostText.Text = "SERVER POS"
+    GhostText.TextColor3 = Color3.fromRGB(255, 80, 80)
+    GhostText.TextStrokeTransparency = 0.5
+    GhostText.Font = Enum.Font.GothamBold
+    GhostText.TextSize = 14
+    GhostText.Parent = GhostLabel
+    
+    local function SetPaused(paused)
+        if not fflagSupported then return end
+        IsPaused = paused
+        LastToggleTime = os.clock()
+        
+        pcall(function()
+            if paused then
+                local char = lplr.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if root then
+                    LastServerCFrame = root.CFrame
+                end
+                setfflag("S2PhysicsSenderRate", "0")
+                setfflag("PhysicsSenderMaxBandwidthBps", "0")
+            else
+                setfflag("S2PhysicsSenderRate", "15")
+                setfflag("PhysicsSenderMaxBandwidthBps", "38760")
+                LastServerCFrame = nil
+            end
+        end)
+        
+        local delayMs = math.random(MinLatency.Value, MaxLatency.Value)
+        CurrentInterval = delayMs / 1000
+        NextToggleTime = os.clock() + CurrentInterval
+    end
+    
+    local function RestoreFFlags()
+        if not fflagSupported then return end
+        pcall(function()
+            setfflag("PhysicsSenderMaxBandwidthBps", "38760")
+            setfflag("S2PhysicsSenderRate", "15")
+        end)
+        IsPaused = false
+        LastServerCFrame = nil
+    end
+    
+    FakeLag = vape.Categories.Combat:CreateModule({
+        Name = "FakeLag",
+        Function = function(callback)
+            if callback then
+                if not fflagSupported then
+                    notif("FakeLag", "setfflag not supported on this executor, cant run fam", 5, "alert")
+                    FakeLag:Toggle()
+                    return
+                end
+                
+                LastToggleTime = os.clock()
+                CurrentInterval = 0
+                NextToggleTime = os.clock()
+                
+                --// Ghost Render Loop
+                FakeLag:Clean(runService.RenderStepped:Connect(function()
+                    if ShowDesync.Enabled and IsPaused and LastServerCFrame then
+                        GhostPart.CFrame = LastServerCFrame
+                        GhostPart.Parent = workspace
+                        
+                        local char = lplr.Character
+                        local root = char and char:FindFirstChild("HumanoidRootPart")
+                        if root then
+                            local dist = (root.Position - LastServerCFrame.Position).Magnitude
+                            GhostText.Text = string.format("%.1f studs", dist)
+                        end
+                    else
+                        GhostPart.Parent = nil
+                    end
+                end))
+                
+                --// Main Toggle Loop
+                FakeLag:Clean(runService.Heartbeat:Connect(function()
+                    if not FakeLag.Enabled then return end
+                    local now = os.clock()
+                    if now >= NextToggleTime then
+                        SetPaused(not IsPaused)
+                    end
+                end))
+            else
+                RestoreFFlags()
+                GhostPart.Parent = nil
+            end
+        end,
+        ExtraText = function()
+            if not FakeLag.Enabled then return "" end
+            return IsPaused and "PAUSED" or "ACTIVE"
+        end,
+        Tooltip = "toggles physics sender rate to create fake lag spikes with optional desync visualizer"
+    })
+    
+    MinLatency = FakeLag:CreateSlider({
+        Name = "Min Latency",
+        Min = 50,
+        Max = 2000,
+        Default = 250,
+        Suffix = "ms",
+        Tooltip = "minimum pause duration before resuming physics"
+    })
+    
+    MaxLatency = FakeLag:CreateSlider({
+        Name = "Max Latency",
+        Min = 50,
+        Max = 2000,
+        Default = 400,
+        Suffix = "ms",
+        Tooltip = "maximum pause duration before resuming physics"
+    })
+    
+    ShowDesync = FakeLag:CreateToggle({
+        Name = "Show Desync Ghost",
+        Default = true,
+        Tooltip = "renders a neon box at your last confirmed server position while lagging"
+    })
+    
+    vape:Clean(function()
+        RestoreFFlags()
+        GhostPart:Destroy()
+    end)
+end)
+
 print("hi bye sorry skibidi toilet lOOOOOOOOOOOOOOOOL")
