@@ -6267,1153 +6267,810 @@ end)
 
 local Attacking
 run(function()
-	local Killaura
-	local Targets
-	local Sort
-	local SwingRange
-	local AttackRange
-	local AngleSlider
-	local Swing
-	local ContinueSwinging
-	local ContinueSwingTime
-	local GUI
-	local Limit
-	local LegitAura
-	local FaceTarget
-	local AttackCheck
-	local kitChecks
-	local AttackRemote
-	local MouseOnly
-	local DesyncRangeToggle
-	local DesyncRangeSlider
-	local lastTargetTime = 0
-	local AnimDelay = tick()
-	local FROZEN_THRESHOLD = 10
-	local SERVER_REACH = 14.399
-	local HIT_PERIOD = 0.296
-	local preciseRemainder = 0
-	local preciseTimestamp = tick()
-	local SwordTiming = {
-		SafeSpacing = 0.295,
-		HighSpacing = 0.2855,
-		HitFloor = 0.292,
-		GapFloor = 0.2945,
-		CooldownCorrection = (0.017999999225139618 / 10) + 0.013412,
-	}
-	local WeaponSpacing = {
-		[0.21] = 0.229,
-		[0.25] = 0.249,
-		[0.35] = 0.345,
-		[0.4] = 0.341,
-		[0.6] = 0.63,
-	}
-	local function quantize240(value)
-		return math.ceil(value / (1 / 240)) * (1 / 240)
-	end
-	local function updatePreciseClock()
-		local now = tick()
-		if now - preciseTimestamp >= 0.25 then
-			preciseRemainder = 0
-			preciseTimestamp = now
-		end
-		local elapsed = now - preciseTimestamp
-		local steps = math.floor(elapsed / (1 / 240))
-		preciseRemainder = math.max(preciseRemainder, steps * (1 / 240))
-		return preciseRemainder
-	end
-	function SwordTiming.Calculate(Speed, HighMode, DynamicDelay, Budget, Hits)
-		local Stock = Speed == 0.3
-		local Normal = (HighMode == 'Advanced Mode' or HighMode == 'Dynamic') and SwordTiming.HighSpacing or SwordTiming.SafeSpacing
-		local Spacing = Stock and Normal or WeaponSpacing[Speed] or Speed + 0.03
-		if HighMode == 'Dynamic' and DynamicDelay then
-			Spacing = math.max(Spacing * (DynamicDelay / 100), Budget or 0)
-		end
-		if Hits and Hits ~= 35 then Spacing = math.max(Spacing, 10 / math.max(Hits - 1, 1)) end
-		Spacing = math.max(Spacing, Budget or 0)
-		local Scale = Spacing / (Stock and Normal or SwordTiming.SafeSpacing)
-		local Gap = (Scale < 1 and SwordTiming.GapFloor or SwordTiming.HitFloor) * Scale
-		if Stock and (HighMode == 'Advanced Mode' or HighMode == 'Dynamic') then
-			Gap = math.max(Gap, SwordTiming.GapFloor, Budget or 0)
-		end
-		return Spacing, Scale, Gap, math.max(Speed - SwordTiming.CooldownCorrection, 0), Stock
-	end
-	local kaPeriod = 0.296
-	local kaLastSrv = 0
-	local kaLastRealSend = 0
-	local kaFuryActive = false
-	local kaLastSwing = 0
-	local kaLastAutoSwing = 0
-	local oldSwingBuffer
-	task.spawn(function()
-		task.wait()
-		local _remotes = getgenv().remotes or remotes
-		pcall(function()
-			AttackRemote = bedwars.Client:Get(_remotes.AttackEntity).instance
-		end)
-	end)
-	local furyUtil = {}
-	task.spawn(function()
-		pcall(function()
-			local ts = replicatedStorage.TS
-			furyUtil.status = require(ts['status-effect']['status-effect-util']).StatusEffectUtil
-			furyUtil.kind = require(ts['status-effect']['status-effect-type']).StatusEffectType
-			furyUtil.mult = require(ts.balance['black-marketeer-balance']).BlackMarketeerBalance.FURY_POTION_ATTACK_SPEED_MULTIPLIER
-		end)
-	end)
-	local function furyMultiplier()
-		local character = lplr.Character
-		if not character then return 1 end
-		local active
-		if furyUtil.status and furyUtil.kind then
-			local ok, result = pcall(function()
-				return furyUtil.status:isActive(character, furyUtil.kind.FURY_POTION)
-			end)
-			if ok then active = result == true end
-		end
-		if active == nil then
-			local expiry = character:GetAttribute('StatusEffect_fury_potion')
-			if type(expiry) == 'number' then
-				active = expiry > workspace:GetServerTimeNow()
-			else
-				active = expiry == true
-			end
-		end
-		if not active then return 1 end
-		if type(furyUtil.mult) == 'number' and furyUtil.mult > 1 and furyUtil.mult < 2 then
-			return 2 - furyUtil.mult
-		end
-		return 0.8
-	end
-	local function getAttackDelay(meta)
-		local speed = meta.sword and meta.sword.attackSpeed or 0.3
-		local fury = furyMultiplier()
-		if fury < 1 and math.abs(speed - 0.3) < 0.0001 then
-			return 13.5 / 60, true
-		end
-		local spacing = SwordTiming.Calculate(speed, 'Dynamic', 49.55, 0, 35)
-		if fury < 1 then
-			return math.max(0.2, quantize240(spacing * fury)), true
-		end
-		return quantize240(spacing), false
-	end
-	local function playSwingEffect(info)
-		if LegitAura and LegitAura.Enabled then return end
-		local fury = furyMultiplier()
-		local effectSpeed = (info.sword.respectAttackSpeedForEffects and info.sword.attackSpeed or 0.11) * fury
-		local minDelay = fury < 1 and 0.25 or 0.1111111111111111
-		AnimDelay = tick() + math.max(effectSpeed, minDelay)
-		pcall(function()
-			bedwars.SwordController:playSwordEffect(info, false)
-			if info.displayName and info.displayName:find(' Scythe') then
-				bedwars.ScytheController:playLocalAnimation()
-			end
-		end)
-	end
-	local function shouldContinueSwinging()
-		if not ContinueSwinging or not ContinueSwinging.Enabled then return false end
-		if not ContinueSwingTime or lastTargetTime <= 0 then return false end
-		return tick() - lastTargetTime <= ContinueSwingTime.Value
-	end
-	local function FireAttackRemote(weapon, entityInstance, selfPos, targetPos)
-		if not AttackRemote then return false end
-		local delta = (targetPos - selfPos).Magnitude
-		if delta < 0.01 then return false end
-		local dir = CFrame.lookAt(selfPos, targetPos).LookVector
-		local pos = selfPos + dir * math.max(delta - SERVER_REACH, 0)
-		AttackRemote:FireServer({
-			weapon = weapon,
-			chargedAttack = {chargeRatio = 0},
-			entityInstance = entityInstance,
-			validate = {
-				raycast = {
-					cameraPosition = {value = pos},
-					cursorDirection = {value = dir}
-				},
-				targetPosition = {value = targetPos},
-				selfPosition = {value = pos}
-			}
-		})
-		return true
-	end
-	local _adCacheSword = nil
-	local _adCacheMeta = nil
-	local _adCacheTime = 0
-	local function isMeleeWeapon(toolName)
-		if not toolName then return false end
-		local lower = toolName:lower()
-		if lower:find('hammer') or lower:find('tinker') or lower:find('chainsaw') or lower:find('sword') or lower:find('blade') or lower:find('scythe') or lower:find('dagger') or lower:find('axe') then
-			return true
-		end
-		local meta = bedwars.ItemMeta and bedwars.ItemMeta[toolName]
-		return meta and meta.sword ~= nil
-	end
-	local function computeAttackData()
-		if not entitylib.isAlive then return false end
-		if MouseOnly and MouseOnly.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
-		local casting = lplr:GetAttribute('IsCasting')
-		if casting ~= nil and casting ~= false and casting ~= 0 and casting ~= '' then
-			if casting == true then return false end
-			if type(casting) == 'number' and casting > workspace:GetServerTimeNow() then return false end
-		end
-		if bedwars.SwordController and bedwars.SwordController.disableSwingState then return false end
-		local stunned = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
-		if stunned and stunned > workspace:GetServerTimeNow() then return false end
-		if AttackCheck and AttackCheck.Enabled then
-			if kitChecks then
-				for _, check in pairs(kitChecks) do
-					local ok, res = pcall(check)
-					if ok and res then return false end
-				end
-			end
-			if tick() - (store.silasAbilityTime or 0) < 2.2 then return false end
-			if tick() - (store.terraStompTime or 0) < 0.7 then return false end
-			if tick() - (store.terraKickTime or 0) < 0.5 then return false end
-		end
-		if GUI and GUI.Enabled then
-			if bedwars.AppController:isLayerOpen(bedwars.UILayers.MAIN) then return false end
-			if vape.IsGuiOpen and vape:IsGuiOpen() then return false end
-		end
-		local sword = store.hand
-		if not sword or not sword.tool or not isMeleeWeapon(sword.tool.Name) then
-			if not (Limit and Limit.Enabled) then
-				sword = store.tools.sword
-			else
-				sword = nil
-			end
-		end
-		if not sword or not sword.tool then return false end
-		local meta = bedwars.ItemMeta[sword.tool.Name]
-		if not meta then return false end
-		if Limit and Limit.Enabled then
-			if not isMeleeWeapon(sword.tool.Name) or (bedwars.DaoController and bedwars.DaoController.chargingMaid) then
-				return false
-			end
-		end
-		if LegitAura and LegitAura.Enabled then
-			local now = tick()
-			local lastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing
-			local recentManual = type(lastSwing) == 'number' and now - lastSwing <= 0.25
-			local recentAuto = (store.kaAutoSwingSerial or 0) > kaLastAutoSwing
-				and now - (store.kaAutoSwingAt or 0) <= 0.25
-			if not recentManual and not recentAuto then return false end
-		end
-		return sword, meta
-	end
-	local function getAttackData()
-		local now = os.clock()
-		if now - _adCacheTime < 0.02 and _adCacheSword then
-			return _adCacheSword, _adCacheMeta
-		end
-		_adCacheTime = now
-		local sword, meta = computeAttackData()
-		_adCacheSword = sword
-		_adCacheMeta = meta
-		return sword, meta
-	end
-	local function resetSwordCooldown()
-		if bedwars.SwordController then
-			bedwars.SwordController.lastAttack = 0
-			bedwars.SwordController.lastSwing = 0
-			if bedwars.SwordController.lastChargedAttackTimeMap then
-				for weaponName in pairs(bedwars.SwordController.lastChargedAttackTimeMap) do
-					bedwars.SwordController.lastChargedAttackTimeMap[weaponName] = 0
-				end
-			end
-		end
-	end
-	local function setSwingBuffer(on)
-		pcall(function()
-			local consts = require(replicatedStorage.TS.combat['combat-constant']).SwordsConstants
-			if table.isfrozen(consts) and setreadonly then
-				setreadonly(consts, false)
-			end
-			if on then
-				if oldSwingBuffer == nil then
-					oldSwingBuffer = consts.swordSwingBufferMultiplier
-				end
-				consts.swordSwingBufferMultiplier = 0
-			elseif oldSwingBuffer ~= nil then
-				consts.swordSwingBufferMultiplier = oldSwingBuffer
-				oldSwingBuffer = nil
-			end
-		end)
-	end
-	local _graceTarget = nil
-	local _graceUntil = 0
-	local _fastAcqTime = 0
-	local _fastAcqRes = nil
-	local function withinAngle(v)
-		if not AngleSlider or AngleSlider.Value >= 360 then return true end
-		if not v or not v.RootPart then return false end
-		local root = entitylib.character and entitylib.character.RootPart
-		if not root then return true end
-		local flatLV = root.CFrame.LookVector * Vector3.new(1, 0, 1)
-		local facing = flatLV.Magnitude > 0.001 and flatLV.Unit or root.CFrame.RightVector
-		local flat = (v.RootPart.Position - root.Position) * Vector3.new(1, 0, 1)
-		if flat.Magnitude <= 1 then return true end
-		return math.acos(math.clamp(facing:Dot(flat.Unit), -1, 1)) <= math.rad(AngleSlider.Value) / 2
-	end
-	local function inReach(v)
-		local root = entitylib.character and entitylib.character.RootPart
-		if not root or not v or not v.RootPart then return false end
-		return (v.RootPart.Position - root.Position).Magnitude <= AttackRange.Value
-	end
-	local function aliveTarget(v)
-		if not v or not v.RootPart then return false end
-		local char = v.Character
-		if not char or not char.Parent then return false end
-		if v.Health ~= nil and v.Health <= 0 then return false end
-		return true
-	end
-	local function resolveTarget()
-		local v = store.KillauraTarget
-		if aliveTarget(v) and withinAngle(v) and inReach(v) then
-			_graceTarget = v
-			_graceUntil = tick() + 0.4
-			return v
-		end
-		if _graceTarget and tick() < _graceUntil then
-			local g = _graceTarget
-			if aliveTarget(g) and inReach(g) then
-				return g
-			end
-		end
-		local now = tick()
-		if (now - _fastAcqTime) < 0.03 and _fastAcqRes then
-			if not (aliveTarget(_fastAcqRes) and withinAngle(_fastAcqRes) and inReach(_fastAcqRes)) then return nil end
-			return _fastAcqRes
-		end
-		_fastAcqTime = now
-		_fastAcqRes = nil
-		local list = entitylib.AllPosition({
-			Range = AttackRange.Value,
-			Wallcheck = Targets.Walls.Enabled or nil,
-			Part = 'RootPart',
-			Players = Targets.Players.Enabled,
-			NPCs = Targets.NPCs.Enabled,
-			Limit = 5,
-			Sort = sortmethods[Sort.Value] or sortmethods['Distance']
-		})
-		for _, ent in list do
-			if withinAngle(ent) then
-				_fastAcqRes = ent
-				break
-			end
-		end
-		return _fastAcqRes
-	end
-	local function hasNewSwing()
-		if not LegitAura or not LegitAura.Enabled then return true end
-		local controller = bedwars.SwordController
-		local swing = controller and controller.lastSwing or 0
-		local serial = store.kaAutoSwingSerial or 0
-		local manual = type(swing) == 'number' and swing > kaLastSwing and tick() - swing < 0.25
-		local automatic = serial > kaLastAutoSwing and tick() - (store.kaAutoSwingAt or 0) < 0.25
-		return manual or automatic
-	end
-	local function attemptFire()
-		if not hasNewSwing() then return false end
-		local v = resolveTarget()
-		if not v then return false end
-		local sword, meta = getAttackData()
-		if not sword or not meta then return false end
-		local weaponInst = sword.tool
-		pcall(function()
-			local inv = replicatedStorage:FindFirstChild('Inventories')
-			local mine = inv and inv:FindFirstChild(lplr.Name)
-			local w = mine and mine:FindFirstChild(sword.tool.Name)
-			if w then weaponInst = w end
-		end)
-		local char = lplr.Character
-		if not char or not char.PrimaryPart then return false end
-		local tchar = v.Character
-		if not tchar or not tchar.PrimaryPart then return false end
-		local selfPos = entitylib.character.RootPart.Position
-		local targetPos = tchar.PrimaryPart.Position
-		local dist = (targetPos - selfPos).Magnitude
-		if dist > AttackRange.Value then return false end
-		if sword.tool.Name:find('summoner_claw') then
-			pcall(function() KaidaController:request(tchar) end)
-			return false
-		end
-		if not FireAttackRemote(weaponInst, tchar, selfPos, targetPos) then
-			return false
-		end
-		local srvNow = workspace:GetServerTimeNow()
-		store.attackReach = (dist * 100) // 1 / 100
-		store.attackReachUpdate = tick() + 1
-		kaLastRealSend = srvNow
-		if kaFuryActive then
-			kaLastSrv = srvNow
-		elseif kaLastSrv > 0 then
-			kaLastSrv = math.max(kaLastSrv + kaPeriod, srvNow)
-		else
-			kaLastSrv = srvNow
-		end
-		if LegitAura and LegitAura.Enabled then
-			kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or kaLastSwing
-			kaLastAutoSwing = store.kaAutoSwingSerial or kaLastAutoSwing
-		elseif bedwars.SwordController then
-			bedwars.SwordController.lastAttack = srvNow
-		end
-		return true
-	end
-	local killauraFireLoop
-	local function startKillauraFireLoop()
-		if killauraFireLoop then return end
-		kaPeriod = HIT_PERIOD
-		kaLastSrv = workspace:GetServerTimeNow() - kaPeriod
-		kaLastRealSend = 0
-		kaFuryActive = false
-		kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
-		kaLastAutoSwing = store.kaAutoSwingSerial or 0
-		killauraFireLoop = task.spawn(function()
-			while Killaura and Killaura.Enabled do
-				runService.Heartbeat:Wait()
-				local sword, meta = getAttackData()
-				local fury = furyMultiplier() < 1
-				if sword and meta then
-					kaPeriod = getAttackDelay(meta)
-				else
-					kaPeriod = fury and (13.5 / 60) or HIT_PERIOD
-				end
-				if fury ~= kaFuryActive then
-					kaFuryActive = fury
-					if kaLastRealSend > 0 then kaLastSrv = kaLastRealSend end
-				end
-				updatePreciseClock()
-				local heartbeatDt = 1 / 60
-				local target = fury and kaPeriod or kaPeriod - math.min(heartbeatDt * 0.5, kaPeriod * 0.06)
-				if (workspace:GetServerTimeNow() - kaLastSrv) >= target then
-					pcall(attemptFire)
-				end
-			end
-		end)
-	end
-	local function stopKillauraFireLoop()
-		if killauraFireLoop then
-			pcall(task.cancel, killauraFireLoop)
-			killauraFireLoop = nil
-		end
-		_graceTarget = nil
-		_graceUntil = 0
-		_fastAcqTime = 0
-		_fastAcqRes = nil
-	end
-
-	-- ═══════════════════════════════════════════
-	-- Desync System (integrated into Killaura)
-	-- ═══════════════════════════════════════════
-	local dsRoot, dsChar, dsClone, dsHip
-	local dsRetryAt, dsFilterAt, dsIdleSince = 0, 0, 0
-	local dsHitSeen, dsHitAt = 0, 0
-	local dsSpot, dsSpotTarget, dsSpotAt, dsNoSpotSince = nil, nil, 0, nil
-	local dsSpacing = 0.3
-	local dsFlat = Vector3.new(1, 0, 1)
-	local dsUp = Vector3.new(0, 2.5, 0)
-	local dsStand = 17.99
-	local dsAngles = {0, 30, -30, 60, -60, 90, -90}
-	local dsRayParams = RaycastParams.new()
-	dsRayParams.FilterType = Enum.RaycastFilterType.Exclude
-	dsRayParams.RespectCanCollide = true
-	local dsBoxParams = OverlapParams.new()
-	dsBoxParams.FilterType = Enum.RaycastFilterType.Exclude
-	dsBoxParams.RespectCanCollide = true
-	dsBoxParams.MaxParts = 1
-
-	local function dsRefreshFilter()
-		local list = {lplr.Character, gameCamera}
-		local drops = workspace:FindFirstChild('ItemDrops')
-		if drops then
-			table.insert(list, drops)
-		end
-		if dsRoot then
-			table.insert(list, dsRoot)
-		end
-		for _, ent in entitylib.List do
-			if ent.Character then
-				table.insert(list, ent.Character)
-			end
-		end
-		dsRayParams.FilterDescendantsInstances = list
-		dsBoxParams.FilterDescendantsInstances = list
-	end
-
-	local function dsGround(x, z, top)
-		local hit = workspace:Raycast(Vector3.new(x, top, z), Vector3.new(0, -80, 0), dsRayParams)
-		return hit and hit.Normal.Y > 0.65 and hit.Position.Y or nil
-	end
-
-	local function dsForget()
-		if dsRoot and store.rootpart == dsRoot then
-			store.rootpart = nil
-		end
-		dsRoot, dsChar, dsClone = nil, nil, nil
-		dsSpot, dsSpotTarget, dsNoSpotSince = nil, nil, nil
-		store.desyncLimit = nil
-	end
-
-	local function dsMerge()
-		if dsRoot and dsRoot.Parent and dsChar and dsChar.Parent and dsChar == lplr.Character then
-			local velocity = dsClone and dsClone.AssemblyLinearVelocity or Vector3.zero
-			dsChar.Parent = replicatedStorage
-			dsRoot.Parent = dsChar
-			if dsClone then
-				dsRoot.CFrame = dsClone.CFrame
-				dsClone:Destroy()
-			end
-			dsChar.PrimaryPart = dsRoot
-			dsChar.Parent = workspace
-			dsRoot.CanCollide = true
-			local humanoid = dsChar:FindFirstChildOfClass('Humanoid')
-			if humanoid and dsHip then
-				humanoid.HipHeight = dsHip
-			end
-			dsRoot.AssemblyLinearVelocity = velocity
-		elseif dsClone then
-			dsClone:Destroy()
-		end
-		dsForget()
-	end
-
-	local function dsSplit()
-		dsChar = lplr.Character
-		dsRoot = entitylib.character.HumanoidRootPart
-		dsHip = entitylib.character.Humanoid.HipHeight
-		dsChar.Parent = replicatedStorage
-		dsClone = dsRoot:Clone()
-		dsClone.Parent = dsChar
-		dsRoot.Transparency = 1
-		dsRoot.Parent = workspace
-		dsClone.AssemblyLinearVelocity = dsRoot.AssemblyLinearVelocity
-		store.rootpart = dsRoot
-		dsChar.PrimaryPart = dsClone
-		dsChar.Parent = workspace
-		if bedwars.QueryUtil then
-			bedwars.QueryUtil:setQueryIgnored(dsClone, true)
-			bedwars.QueryUtil:setQueryIgnored(dsRoot, true)
-		end
-		dsIdleSince = os.clock()
-		dsHitSeen, dsHitAt = bedwars.SwordController.lastAttack, 0
-		dsSpot, dsSpotTarget, dsNoSpotSince = nil, nil, nil
-		dsRefreshFilter()
-		dsFilterAt = os.clock()
-	end
-
-	local function dsPlace(position)
-		dsRoot.CFrame = CFrame.new(position) * dsClone.CFrame.Rotation
-		dsRoot.AssemblyLinearVelocity = dsUp
-	end
-
-	local function dsBlocked()
-		local hitbox = store.antiHitMain
-		return vape.MovementOwner or store.lowHpHide or (hitbox and hitbox.Enabled)
-	end
-
-	local function dsSwordSpacing()
-		local sword = store.tools.sword
-		local meta = sword and sword.tool and bedwars.ItemMeta[sword.tool.Name]
-		return meta and meta.sword and meta.sword.attackSpeed or 0.3
-	end
-
-	local function dsTarget(body)
-		if not (Killaura and Killaura.Enabled and Attacking) then return end
-		local ent = store.KillauraTarget
-		local part = ent and ent.RootPart
-		if not (part and part.Parent and ent.Health > 0 and ent.Character and ent.Character.Parent) then return end
-		local distance = (part.Position - body).Magnitude
-		if distance > DesyncRangeSlider.Value then return end
-		local normal = store.attackLimit or 17.6
-		if distance <= (dsRoot and normal - 1.5 or normal) then return end
-		return ent
-	end
-
-	local function dsRotate(dir, degrees)
-		local r = math.rad(degrees)
-		return Vector3.new(dir.X * math.cos(r) - dir.Z * math.sin(r), 0, dir.X * math.sin(r) + dir.Z * math.cos(r))
-	end
-
-	local function dsPathClear(from, to)
-		local lift = Vector3.new(0, 1.5, 0)
-		return not workspace:Raycast(from + lift, to - from, dsRayParams)
-	end
-
-	local function dsSearch(ent, body, from)
-		local tp = ent.RootPart.Position
-		if (body - tp).Magnitude <= dsStand then
-			return body
-		end
-		local away = (body - tp) * dsFlat
-		local dir = away.Magnitude > 0.1 and away.Unit or Vector3.new(1, 0, 0)
-		local top = math.max(tp.Y, body.Y) + 3
-		for _, degrees in dsAngles do
-			local d = dsRotate(dir, degrees)
-			local radius = dsStand
-			local point
-			for _ = 1, 2 do
-				local at = tp + d * radius
-				local g = dsGround(at.X, at.Z, top)
-				if not g then
-					point = nil
-					break
-				end
-				point = Vector3.new(at.X, g + dsHip, at.Z)
-				local dy = point.Y - tp.Y
-				if math.abs(dy) > 8 then
-					point = nil
-					break
-				end
-				radius = math.sqrt(math.max(dsStand * dsStand - dy * dy, 4))
-			end
-			if point then
-				local gap = (point - tp).Magnitude
-				if gap <= dsStand + 0.01 and gap >= dsStand - 1.5 then
-					local free = #workspace:GetPartBoundsInBox(CFrame.new(point.X, point.Y - dsHip + 2.7, point.Z), Vector3.new(2.2, 4.8, 2.2), dsBoxParams) == 0
-					if free and dsPathClear(from, point) then
-						return point
-					end
-				end
-			end
-		end
-	end
-
-	local function dsStep()
-		if not dsRoot then return end
-		if not entitylib.isAlive or dsChar ~= lplr.Character or not dsRoot.Parent or not dsClone or not dsClone.Parent then
-			if dsClone and dsClone.Parent then
-				dsClone:Destroy()
-			end
-			dsForget()
-			return
-		end
-		if dsBlocked() or not isnetworkowner(dsRoot) then
-			dsMerge()
-			dsRetryAt = os.clock() + 1
-			return
-		end
-		local now = os.clock()
-		if now - dsFilterAt > 1 then
-			dsFilterAt = now
-			dsRefreshFilter()
-			dsSpacing = dsSwordSpacing()
-		end
-		local last = bedwars.SwordController.lastAttack
-		if last ~= dsHitSeen then
-			dsHitSeen, dsHitAt = last, now
-		end
-		local body = dsClone.Position
-		local ent = dsTarget(body)
-		if not ent then
-			store.desyncLimit = nil
-			dsPlace(body)
-			if now - dsIdleSince > 0.5 then
-				dsMerge()
-			end
-			return
-		end
-		dsIdleSince = now
-		if dsSpotTarget ~= ent or now - dsSpotAt > 0.1 then
-			dsSpotTarget, dsSpotAt = ent, now
-			dsSpot = dsSearch(ent, body, dsRoot.Position)
-			if dsSpot then
-				dsNoSpotSince = nil
-			else
-				dsNoSpotSince = dsNoSpotSince or now
-			end
-		end
-		store.desyncLimit = dsSpot and dsStand + 2.5 or nil
-		if not dsSpot then
-			dsPlace(body)
-			if dsNoSpotSince and now - dsNoSpotSince > 1 then
-				dsMerge()
-				dsRetryAt = now + 0.5
-			end
-			return
-		end
-		local ping = math.min(lplr:GetNetworkPing(), 0.2)
-		local after = math.clamp(ping * 0.5 + 0.06, 0.08, 0.16)
-		local lead = 0.17 + ping * 0.5
-		local since = now - dsHitAt
-		local nextHit = store.killauraNextHit
-		local untilHit = nextHit and nextHit - tick() or dsSpacing - since
-		if since < after or untilHit <= lead then
-			dsPlace(dsSpot)
-		else
-			dsPlace(body)
-		end
-	end
-
-	local dsPreSimConn = nil
-	local dsSpawnLoop = nil
-
-	local function startDesync()
-		if not DesyncRangeToggle or not DesyncRangeToggle.Enabled then return end
-		store.desyncRange = DesyncRangeSlider.Value
-		dsPreSimConn = runService.PreSimulation:Connect(dsStep)
-		dsSpawnLoop = task.spawn(function()
-			while Killaura and Killaura.Enabled and DesyncRangeToggle and DesyncRangeToggle.Enabled do
-				if not dsRoot and entitylib.isAlive and store.matchState == 1 and not dsBlocked() and not store.rootpart and os.clock() >= dsRetryAt and lplr.Character and lplr.Character.Parent and entitylib.character.Humanoid.Health > 0 then
-					local body = entitylib.character.RootPart.Position
-					dsRefreshFilter()
-					if dsTarget(body) and dsGround(body.X, body.Z, body.Y + 2) then
-						dsSpacing = dsSwordSpacing()
-						dsSplit()
-					end
-				elseif dsRoot and dsBlocked() then
-					dsMerge()
-				end
-				task.wait(0.1)
-			end
-		end)
-	end
-
-	local function stopDesync()
-		store.desyncRange = nil
-		store.desyncLimit = nil
-		if dsPreSimConn then
-			dsPreSimConn:Disconnect()
-			dsPreSimConn = nil
-		end
-		if dsSpawnLoop then
-			pcall(task.cancel, dsSpawnLoop)
-			dsSpawnLoop = nil
-		end
-		dsMerge()
-	end
-	-- ═══════════════════════════════════════════
-	-- End Desync System
-	-- ═══════════════════════════════════════════
-
-	Killaura = vape.Categories.Blatant:CreateModule({
-		Name = 'Killaura',
-		Function = function(callback)
-			local originalMobileVisible = true
-			if callback then
-				if inputService.TouchEnabled then
-					originalMobileVisible = lplr.PlayerGui.MobileUI['2'].Visible
-				end
-				if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
-				lastTargetTime = 0
-				startKillauraFireLoop()
-				if inputService.TouchEnabled then
-					pcall(function()
-						lplr.PlayerGui.MobileUI['2'].Visible = Limit.Enabled
-					end)
-				end
-				setSwingBuffer(not (LegitAura and LegitAura.Enabled))
-				store.kaSwingOnly = LegitAura and LegitAura.Enabled or false
-
-				-- Start Desync if enabled
-				if DesyncRangeToggle and DesyncRangeToggle.Enabled then
-					startDesync()
-				end
-
-				local _gatherCache = nil
-				local _gatherCacheTime = 0
-				local function gatherTargets()
-					if _gatherCache and (tick() - _gatherCacheTime) < 0.05 then
-						return _gatherCache[1], _gatherCache[2]
-					end
-					local walls = Targets.Walls.Enabled or nil
-					local players = Targets.Players.Enabled
-					local npcs = Targets.NPCs.Enabled
-					local sort = sortmethods[Sort.Value]
-					local desyncActive = DesyncRangeToggle and DesyncRangeToggle.Enabled and dsRoot
-					local effectiveRange = desyncActive and math.max(AttackRange.Value, DesyncRangeSlider.Value) or AttackRange.Value
-					local function buildList(range)
-						return entitylib.AllPosition({Range = range, Wallcheck = walls, Part = 'RootPart', Players = players, NPCs = npcs, Limit = 1, Sort = sort})
-					end
-					local attackPlrs = buildList(effectiveRange)
-					local swingPlrs = effectiveRange == SwingRange.Value and attackPlrs or buildList(math.max(SwingRange.Value, desyncActive and DesyncRangeSlider.Value or 0))
-					_gatherCache = {swingPlrs, attackPlrs}
-					_gatherCacheTime = tick()
-					return swingPlrs, attackPlrs
-				end
-				local _cachedSwordType
-				repeat
-					updatePreciseClock()
-					if AttackCheck and AttackCheck.Enabled then
-						local triggered = false
-						local stunTime = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
-						if stunTime and stunTime > workspace:GetServerTimeNow() then triggered = true end
-						if not triggered and kitChecks then
-							for _, check in pairs(kitChecks) do
-								local ok, res = pcall(check)
-								if ok and res then triggered = true break end
-							end
-						end
-						if triggered then
-							Attacking = false
-							getgenv().Attacking = false
-							store.KillauraTarget = nil
-							_graceUntil = 0
-							task.wait(0.3)
-							continue
-						end
-					end
-					local blade, info = getAttackData()
-					if not blade then
-						if Attacking then
-							Attacking = false
-							getgenv().Attacking = false
-							store.KillauraTarget = nil
-						end
-						task.wait(0.05)
-						continue
-					end
-					local marked = {}
-					if blade and entitylib.isAlive then
-						local swordName = blade.tool.Name
-						if swordName ~= _cachedSwordType then
-							_cachedSwordType = swordName
-							if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
-							AnimDelay = 0
-						end
-						local selfpos = entitylib.character.RootPart.Position
-						local flatLV = entitylib.character.RootPart.CFrame.LookVector * Vector3.new(1, 0, 1)
-						local localfacing = flatLV.Magnitude > 0.001 and flatLV.Unit or entitylib.character.RootPart.CFrame.RightVector
-						local maxAngle = math.rad(AngleSlider.Value) / 2
-						local swingPlrs, attackPlrs = gatherTargets()
-						local hasValidSwingTargets = false
-						local hasValidAttackTargets = false
-						local chosen = nil
-						for _, v in swingPlrs do
-							if withinAngle(v) then
-								hasValidSwingTargets = true
-								table.insert(marked, v)
-							end
-						end
-						for _, v in attackPlrs do
-							if withinAngle(v) then
-								hasValidAttackTargets = true
-								if not chosen then chosen = v end
-								if not table.find(marked, v) then
-									table.insert(marked, v)
-								end
-							end
-						end
-						if hasValidSwingTargets or hasValidAttackTargets then
-							lastTargetTime = tick()
-						end
-						if not hasValidSwingTargets and not hasValidAttackTargets and Attacking then
-							Attacking = false
-							getgenv().Attacking = false
-							store.KillauraTarget = nil
-						end
-						local shouldSwing = hasValidSwingTargets or hasValidAttackTargets
-						local isLegitAura = LegitAura and LegitAura.Enabled
-						if shouldSwing or isLegitAura then
-							if chosen then
-								if not Attacking then
-									Attacking = true
-									getgenv().Attacking = true
-								end
-								store.KillauraTarget = chosen
-								store.kaTargetAt = tick()
-								targetinfo.Targets[chosen] = tick() + 1
-							end
-							if not Swing.Enabled and AnimDelay < tick() and store.hand and store.hand.tool == blade.tool then
-								playSwingEffect(info)
-								if vape.ThreadFix then
-									setthreadidentity(8)
-								end
-							end
-						end
-					end
-					if not Attacking and blade and info and shouldContinueSwinging() then
-						Attacking = true
-						getgenv().Attacking = true
-						if not Swing.Enabled and AnimDelay < tick() then
-							playSwingEffect(info)
-						end
-					end
-					if FaceTarget.Enabled and marked[1] then
-						local look = marked[1].RootPart.Position * Vector3.new(1, 0, 1)
-						local myRoot = entitylib.character.RootPart
-						myRoot.CFrame = CFrame.lookAt(myRoot.Position, Vector3.new(look.X, myRoot.Position.Y + 0.001, look.Z))
-					end
-					runService.Heartbeat:Wait()
-				until not Killaura.Enabled
-			else
-				stopKillauraFireLoop()
-				stopDesync()
-				setSwingBuffer(false)
-				store.kaSwingOnly = false
-				lastTargetTime = 0
-				store.KillauraTarget = nil
-				if inputService.TouchEnabled then
-					pcall(function()
-						lplr.PlayerGui.MobileUI['2'].Visible = originalMobileVisible
-					end)
-				end
-				Attacking = false
-				getgenv().Attacking = false
-			end
-		end,
-		Tooltip = 'hits ppl around u without aimin at em'
-	})
-	Targets = Killaura:CreateTargets({
-		Players = true,
-		NPCs = true,
-		Walls = true
-	})
-	local modes = {'Cursor', 'Damage', 'Distance'}
-	for name in sortmethods do
-		if not table.find(modes, name) then
-			table.insert(modes, name)
-		end
-	end
-	SwingRange = Killaura:CreateSlider({
-		Name = 'swing range',
-		Min = 1,
-		Max = 24,
-		Default = 24,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
-	Killaura.ExtraText = function()
-		local range = AttackRange and AttackRange.Value or 0
-		local target = store.KillauraTarget
-		local root = entitylib.isAlive and entitylib.character and entitylib.character.RootPart
-		if root and target and target.RootPart then
-			local distance = (target.RootPart.Position - root.Position).Magnitude
-			return string.format('%s  %.1f studs', tostring(range), distance)
-		end
-		return tostring(range)
-	end
-	AttackRange = Killaura:CreateSlider({
-		Name = 'attack range',
-		Min = 1,
-		Max = 22,
-		Default = 14.4,
-		Decimal = 10,
-		Function = function()
-			pcall(function() vape:UpdateTextGUI() end)
-		end,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end
-	})
-	AngleSlider = Killaura:CreateSlider({
-		Name = 'max angle',
-		Min = 1,
-		Max = 360,
-		Default = 125
-	})
-	Sort = Killaura:CreateDropdown({
-		Name = 'target mode',
-		List = modes
-	})
-	MouseOnly = Killaura:CreateToggle({
-		Name = 'need mouse down',
-		Tooltip = 'only hits while u holdin click'
-	})
-	Swing = Killaura:CreateToggle({
-		Name = 'no swing',
-		Tooltip = 'hides ur sword swing'
-	})
-	GUI = Killaura:CreateToggle({
-		Name = 'gui check',
-		Default = true,
-		Tooltip = 'wont hit while a menu is open'
-	})
-	FaceTarget = Killaura:CreateToggle({
-		Name = 'face target',
-		Tooltip = 'turns ur body to who ur hittin'
-	})
-	Limit = Killaura:CreateToggle({
-		Name = 'limit to items',
-		Default = true,
-		Function = function(callback)
-			if inputService.TouchEnabled and Killaura.Enabled then
-				pcall(function()
-					lplr.PlayerGui.MobileUI['2'].Visible = callback
-				end)
-			end
-		end,
-		Tooltip = 'only hits when ur holdin ur sword'
-	})
-	LegitAura = Killaura:CreateToggle({
-		Name = 'swing only',
-		Default = true,
-		Tooltip = 'only hits when u swing it urself',
-		Function = function(enabled)
-			kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
-			kaLastAutoSwing = store.kaAutoSwingSerial or 0
-			store.kaSwingOnly = Killaura.Enabled and enabled or false
-			if Killaura.Enabled then setSwingBuffer(not enabled) end
-		end
-	})
-	ContinueSwinging = Killaura:CreateToggle({
-		Name = 'continue swinging',
-		Default = true,
-		Tooltip = 'keeps swingin for a lil after they leave ur range',
-		Function = function(callback)
-			if ContinueSwingTime then
-				ContinueSwingTime.Object.Visible = callback
-			end
-		end
-	})
-	ContinueSwingTime = Killaura:CreateSlider({
-		Name = 'swing duration',
-		Min = 0.1,
-		Max = 3,
-		Default = 1,
-		Decimal = 10,
-		Suffix = 's',
-		Darker = true,
-		Visible = true
-	})
-
-	-- ═══════════════════════════════════════════
-	-- DesyncRange UI
-	-- ═══════════════════════════════════════════
-	DesyncRangeToggle = Killaura:CreateToggle({
-		Name = 'Desync Range',
-		Default = false,
-		Tooltip = 'splits ur hitbox toward the target so killaura can hit from further away',
-		Function = function(callback)
-			if DesyncRangeSlider then
-				DesyncRangeSlider.Object.Visible = callback
-			end
-			if Killaura.Enabled then
-				if callback then
-					startDesync()
-				else
-					stopDesync()
-				end
-			end
-		end
-	})
-	DesyncRangeSlider = Killaura:CreateSlider({
-		Name = 'Desync Range',
-		Min = 18,
-		Max = 26,
-		Default = 26,
-		Decimal = 10,
-		Suffix = function(val)
-			return val == 1 and 'stud' or 'studs'
-		end,
-		Darker = true,
-		Visible = false,
-		Tooltip = 'How far away a target can be for desync to activate',
-		Function = function(value)
-			if Killaura.Enabled and DesyncRangeToggle and DesyncRangeToggle.Enabled then
-				store.desyncRange = value
-			end
-		end
-	})
-	-- ═══════════════════════════════════════════
-	-- End DesyncRange UI
-	-- ═══════════════════════════════════════════
-
-	task.spawn(function()
-		local wasAvailable = false
-		local availSince = 0
-		while vape.Loaded do
-			task.wait(0.05)
-			if not (Killaura.Enabled and AttackCheck and AttackCheck.Enabled) then
-				wasAvailable = false
-				availSince = 0
-				continue
-			end
-			if bedwars.AbilityController then
-				local ok, nowAvailable = pcall(
-					bedwars.AbilityController.canUseAbility,
-					bedwars.AbilityController,
-					'rebellion_shield'
-				)
-				if ok then
-					nowAvailable = nowAvailable == true
-					if nowAvailable and not wasAvailable then
-						availSince = tick()
-					end
-					if wasAvailable
-						and not nowAvailable
-						and availSince > 0
-						and tick() - availSince > 1 then
-						store.silasAbilityTime = tick()
-					end
-					wasAvailable = nowAvailable
-				end
-			end
-		end
-	end)
-	task.spawn(function()
-		local wasStomp = false
-		local wasKick = false
-		local stompSince = 0
-		local kickSince = 0
-		while vape.Loaded do
-			task.wait(0.05)
-			if not (Killaura.Enabled and AttackCheck and AttackCheck.Enabled) then
-				wasStomp = false
-				wasKick = false
-				stompSince = 0
-				kickSince = 0
-				continue
-			end
-			if bedwars.AbilityController then
-				local ok1, nowStomp = pcall(
-					bedwars.AbilityController.canUseAbility,
-					bedwars.AbilityController,
-					'BLOCK_STOMP'
-				)
-				local ok2, nowKick = pcall(
-					bedwars.AbilityController.canUseAbility,
-					bedwars.AbilityController,
-					'BLOCK_KICK'
-				)
-				if ok1 then
-					nowStomp = nowStomp == true
-					if nowStomp and not wasStomp then
-						stompSince = tick()
-					end
-					if wasStomp
-						and not nowStomp
-						and stompSince > 0
-						and tick() - stompSince > 1 then
-						store.terraStompTime = tick()
-					end
-					wasStomp = nowStomp
-				end
-				if ok2 then
-					nowKick = nowKick == true
-					if nowKick and not wasKick then
-						kickSince = tick()
-					end
-					if wasKick
-						and not nowKick
-						and kickSince > 0
-						and tick() - kickSince > 1 then
-						store.terraKickTime = tick()
-					end
-					wasKick = nowKick
-				end
-			end
-		end
-	end)
-	kitChecks = {
-		['Sophia'] = function()
-			return isFrozen(nil, FROZEN_THRESHOLD)
-		end,
-		['Sigrid'] = function()
-			return entitylib.isAlive
-				and lplr.Character
-				and lplr.Character:FindFirstChild('elk') ~= nil
-		end
-	}
-	AttackCheck = Killaura:CreateToggle({
-		Name = 'attack check',
-		Tooltip = 'stops ka when ur kit shouldnt be attacking',
-		Default = true
-	})
-	task.defer(function()
-		if DesyncRangeSlider and DesyncRangeSlider.Object then
-			DesyncRangeSlider.Object.Visible = DesyncRangeToggle and DesyncRangeToggle.Enabled or false
-		end
-	end)
+    local Killaura
+    local Targets
+    local Sort
+    local SwingRange
+    local AttackRange
+    local AngleSlider
+    local Swing
+    local ContinueSwinging
+    local ContinueSwingTime
+    local GUI
+    local Limit
+    local LegitAura
+    local FaceTarget
+    local AttackCheck
+    local kitChecks
+    local AttackRemote
+    local MouseOnly
+    local lastTargetTime = 0
+    local AnimDelay = tick()
+    local FROZEN_THRESHOLD = 10
+    local SERVER_REACH = 14.399
+    local HIT_PERIOD = 0.296
+    local preciseRemainder = 0
+    local preciseTimestamp = tick()
+    local SwordTiming = {
+        SafeSpacing = 0.295,
+        HighSpacing = 0.2855,
+        HitFloor = 0.292,
+        GapFloor = 0.2945,
+        CooldownCorrection = (0.017999999225139618 / 10) + 0.013412,
+    }
+    local WeaponSpacing = {
+        [0.21] = 0.229,
+        [0.25] = 0.249,
+        [0.35] = 0.345,
+        [0.4] = 0.341,
+        [0.6] = 0.63,
+    }
+    local function quantize240(value)
+        return math.ceil(value / (1 / 240)) * (1 / 240)
+    end
+    local function updatePreciseClock()
+        local now = tick()
+        if now - preciseTimestamp >= 0.25 then
+            preciseRemainder = 0
+            preciseTimestamp = now
+        end
+        local elapsed = now - preciseTimestamp
+        local steps = math.floor(elapsed / (1 / 240))
+        preciseRemainder = math.max(preciseRemainder, steps * (1 / 240))
+        return preciseRemainder
+    end
+    function SwordTiming.Calculate(Speed, HighMode, DynamicDelay, Budget, Hits)
+        local Stock = Speed == 0.3
+        local Normal = (HighMode == 'Advanced Mode' or HighMode == 'Dynamic') and SwordTiming.HighSpacing or SwordTiming.SafeSpacing
+        local Spacing = Stock and Normal or WeaponSpacing[Speed] or Speed + 0.03
+        if HighMode == 'Dynamic' and DynamicDelay then
+            Spacing = math.max(Spacing * (DynamicDelay / 100), Budget or 0)
+        end
+        if Hits and Hits ~= 35 then Spacing = math.max(Spacing, 10 / math.max(Hits - 1, 1)) end
+        Spacing = math.max(Spacing, Budget or 0)
+        local Scale = Spacing / (Stock and Normal or SwordTiming.SafeSpacing)
+        local Gap = (Scale < 1 and SwordTiming.GapFloor or SwordTiming.HitFloor) * Scale
+        if Stock and (HighMode == 'Advanced Mode' or HighMode == 'Dynamic') then
+            Gap = math.max(Gap, SwordTiming.GapFloor, Budget or 0)
+        end
+        return Spacing, Scale, Gap, math.max(Speed - SwordTiming.CooldownCorrection, 0), Stock
+    end
+    local kaPeriod = 0.296
+    local kaLastSrv = 0
+    local kaLastRealSend = 0
+    local kaFuryActive = false
+    local kaLastSwing = 0
+    local kaLastAutoSwing = 0
+    local oldSwingBuffer
+    task.spawn(function()
+        task.wait()
+        local _remotes = getgenv().remotes or remotes
+        pcall(function()
+            AttackRemote = bedwars.Client:Get(_remotes.AttackEntity).instance
+        end)
+    end)
+    local furyUtil = {}
+    task.spawn(function()
+        pcall(function()
+            local ts = replicatedStorage.TS
+            furyUtil.status = require(ts['status-effect']['status-effect-util']).StatusEffectUtil
+            furyUtil.kind = require(ts['status-effect']['status-effect-type']).StatusEffectType
+            furyUtil.mult = require(ts.balance['black-marketeer-balance']).BlackMarketeerBalance.FURY_POTION_ATTACK_SPEED_MULTIPLIER
+        end)
+    end)
+    local function furyMultiplier()
+        local character = lplr.Character
+        if not character then return 1 end
+        local active
+        if furyUtil.status and furyUtil.kind then
+            local ok, result = pcall(function()
+                return furyUtil.status:isActive(character, furyUtil.kind.FURY_POTION)
+            end)
+            if ok then active = result == true end
+        end
+        if active == nil then
+            local expiry = character:GetAttribute('StatusEffect_fury_potion')
+            if type(expiry) == 'number' then
+                active = expiry > workspace:GetServerTimeNow()
+            else
+                active = expiry == true
+            end
+        end
+        if not active then return 1 end
+        if type(furyUtil.mult) == 'number' and furyUtil.mult > 1 and furyUtil.mult < 2 then
+            return 2 - furyUtil.mult
+        end
+        return 0.8
+    end
+    local function getAttackDelay(meta)
+        local speed = meta.sword and meta.sword.attackSpeed or 0.3
+        local fury = furyMultiplier()
+        if fury < 1 and math.abs(speed - 0.3) < 0.0001 then
+            return 13.5 / 60, true
+        end
+        local spacing = SwordTiming.Calculate(speed, 'Dynamic', 49.55, 0, 35)
+        if fury < 1 then
+            return math.max(0.2, quantize240(spacing * fury)), true
+        end
+        return quantize240(spacing), false
+    end
+    local function playSwingEffect(info)
+        if LegitAura and LegitAura.Enabled then return end
+        local fury = furyMultiplier()
+        local effectSpeed = (info.sword.respectAttackSpeedForEffects and info.sword.attackSpeed or 0.11) * fury
+        local minDelay = fury < 1 and 0.25 or 0.1111111111111111
+        AnimDelay = tick() + math.max(effectSpeed, minDelay)
+        pcall(function()
+            bedwars.SwordController:playSwordEffect(info, false)
+            if info.displayName and info.displayName:find(' Scythe') then
+                bedwars.ScytheController:playLocalAnimation()
+            end
+        end)
+    end
+    local function shouldContinueSwinging()
+        if not ContinueSwinging or not ContinueSwinging.Enabled then return false end
+        if not ContinueSwingTime or lastTargetTime <= 0 then return false end
+        return tick() - lastTargetTime <= ContinueSwingTime.Value
+    end
+    local function FireAttackRemote(weapon, entityInstance, selfPos, targetPos)
+        if not AttackRemote then return false end
+        local delta = (targetPos - selfPos).Magnitude
+        if delta < 0.01 then return false end
+        local dir = CFrame.lookAt(selfPos, targetPos).LookVector
+        local pos = selfPos + dir * math.max(delta - SERVER_REACH, 0)
+        AttackRemote:FireServer({
+            weapon = weapon,
+            chargedAttack = {chargeRatio = 0},
+            entityInstance = entityInstance,
+            validate = {
+                raycast = {
+                    cameraPosition = {value = pos},
+                    cursorDirection = {value = dir}
+                },
+                targetPosition = {value = targetPos},
+                selfPosition = {value = pos}
+            }
+        })
+        return true
+    end
+    local _adCacheSword = nil
+    local _adCacheMeta = nil
+    local _adCacheTime = 0
+    local function isMeleeWeapon(toolName)
+        if not toolName then return false end
+        local lower = toolName:lower()
+        if lower:find('hammer') or lower:find('tinker') or lower:find('chainsaw') or lower:find('sword') or lower:find('blade') or lower:find('scythe') or lower:find('dagger') or lower:find('axe') then
+            return true
+        end
+        local meta = bedwars.ItemMeta and bedwars.ItemMeta[toolName]
+        return meta and meta.sword ~= nil
+    end
+    local function computeAttackData()
+        if not entitylib.isAlive then return false end
+        if MouseOnly and MouseOnly.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
+        local casting = lplr:GetAttribute('IsCasting')
+        if casting ~= nil and casting ~= false and casting ~= 0 and casting ~= '' then
+            if casting == true then return false end
+            if type(casting) == 'number' and casting > workspace:GetServerTimeNow() then return false end
+        end
+        if bedwars.SwordController and bedwars.SwordController.disableSwingState then return false end
+        local stunned = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
+        if stunned and stunned > workspace:GetServerTimeNow() then return false end
+        if AttackCheck and AttackCheck.Enabled then
+            if kitChecks then
+                for _, check in pairs(kitChecks) do
+                    local ok, res = pcall(check)
+                    if ok and res then return false end
+                end
+            end
+            if tick() - (store.silasAbilityTime or 0) < 2.2 then return false end
+            if tick() - (store.terraStompTime or 0) < 0.7 then return false end
+            if tick() - (store.terraKickTime or 0) < 0.5 then return false end
+        end
+        if GUI and GUI.Enabled then
+            if bedwars.AppController:isLayerOpen(bedwars.UILayers.MAIN) then return false end
+            if vape.IsGuiOpen and vape:IsGuiOpen() then return false end
+        end
+        local sword = store.hand
+        if not sword or not sword.tool or not isMeleeWeapon(sword.tool.Name) then
+            if not (Limit and Limit.Enabled) then
+                sword = store.tools.sword
+            else
+                sword = nil
+            end
+        end
+        if not sword or not sword.tool then return false end
+        local meta = bedwars.ItemMeta[sword.tool.Name]
+        if not meta then return false end
+        if Limit and Limit.Enabled then
+            if not isMeleeWeapon(sword.tool.Name) or (bedwars.DaoController and bedwars.DaoController.chargingMaid) then
+                return false
+            end
+        end
+        if LegitAura and LegitAura.Enabled then
+            local now = tick()
+            local lastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing
+            local recentManual = type(lastSwing) == 'number' and now - lastSwing <= 0.25
+            local recentAuto = (store.kaAutoSwingSerial or 0) > kaLastAutoSwing
+                and now - (store.kaAutoSwingAt or 0) <= 0.25
+            if not recentManual and not recentAuto then return false end
+        end
+        return sword, meta
+    end
+    local function getAttackData()
+        local now = os.clock()
+        if now - _adCacheTime < 0.02 and _adCacheSword then
+            return _adCacheSword, _adCacheMeta
+        end
+        _adCacheTime = now
+        local sword, meta = computeAttackData()
+        _adCacheSword = sword
+        _adCacheMeta = meta
+        return sword, meta
+    end
+    local function resetSwordCooldown()
+        if bedwars.SwordController then
+            bedwars.SwordController.lastAttack = 0
+            bedwars.SwordController.lastSwing = 0
+            if bedwars.SwordController.lastChargedAttackTimeMap then
+                for weaponName in pairs(bedwars.SwordController.lastChargedAttackTimeMap) do
+                    bedwars.SwordController.lastChargedAttackTimeMap[weaponName] = 0
+                end
+            end
+        end
+    end
+    local function setSwingBuffer(on)
+        pcall(function()
+            local consts = require(replicatedStorage.TS.combat['combat-constant']).SwordsConstants
+            if table.isfrozen(consts) and setreadonly then
+                setreadonly(consts, false)
+            end
+            if on then
+                if oldSwingBuffer == nil then
+                    oldSwingBuffer = consts.swordSwingBufferMultiplier
+                end
+                consts.swordSwingBufferMultiplier = 0
+            elseif oldSwingBuffer ~= nil then
+                consts.swordSwingBufferMultiplier = oldSwingBuffer
+                oldSwingBuffer = nil
+            end
+        end)
+    end
+    local _graceTarget = nil
+    local _graceUntil = 0
+    local _fastAcqTime = 0
+    local _fastAcqRes = nil
+    local function withinAngle(v)
+        if not AngleSlider or AngleSlider.Value >= 360 then return true end
+        if not v or not v.RootPart then return false end
+        local root = entitylib.character and entitylib.character.RootPart
+        if not root then return true end
+        local flatLV = root.CFrame.LookVector * Vector3.new(1, 0, 1)
+        local facing = flatLV.Magnitude > 0.001 and flatLV.Unit or root.CFrame.RightVector
+        local flat = (v.RootPart.Position - root.Position) * Vector3.new(1, 0, 1)
+        if flat.Magnitude <= 1 then return true end
+        return math.acos(math.clamp(facing:Dot(flat.Unit), -1, 1)) <= math.rad(AngleSlider.Value) / 2
+    end
+    local function inReach(v)
+        local root = entitylib.character and entitylib.character.RootPart
+        if not root or not v or not v.RootPart then return false end
+        return (v.RootPart.Position - root.Position).Magnitude <= AttackRange.Value
+    end
+    local function aliveTarget(v)
+        if not v or not v.RootPart then return false end
+        local char = v.Character
+        if not char or not char.Parent then return false end
+        if v.Health ~= nil and v.Health <= 0 then return false end
+        return true
+    end
+    local function resolveTarget()
+        local v = store.KillauraTarget
+        if aliveTarget(v) and withinAngle(v) and inReach(v) then
+            _graceTarget = v
+            _graceUntil = tick() + 0.4
+            return v
+        end
+        if _graceTarget and tick() < _graceUntil then
+            local g = _graceTarget
+            if aliveTarget(g) and inReach(g) then
+                return g
+            end
+        end
+        local now = tick()
+        if (now - _fastAcqTime) < 0.03 and _fastAcqRes then
+            if not (aliveTarget(_fastAcqRes) and withinAngle(_fastAcqRes) and inReach(_fastAcqRes)) then return nil end
+            return _fastAcqRes
+        end
+        _fastAcqTime = now
+        _fastAcqRes = nil
+        local list = entitylib.AllPosition({
+            Range = AttackRange.Value,
+            Wallcheck = Targets.Walls.Enabled or nil,
+            Part = 'RootPart',
+            Players = Targets.Players.Enabled,
+            NPCs = Targets.NPCs.Enabled,
+            Limit = 5,
+            Sort = sortmethods[Sort.Value] or sortmethods['Distance']
+        })
+        for _, ent in list do
+            if withinAngle(ent) then
+                _fastAcqRes = ent
+                break
+            end
+        end
+        return _fastAcqRes
+    end
+    local function hasNewSwing()
+        if not LegitAura or not LegitAura.Enabled then return true end
+        local controller = bedwars.SwordController
+        local swing = controller and controller.lastSwing or 0
+        local serial = store.kaAutoSwingSerial or 0
+        local manual = type(swing) == 'number' and swing > kaLastSwing and tick() - swing < 0.25
+        local automatic = serial > kaLastAutoSwing and tick() - (store.kaAutoSwingAt or 0) < 0.25
+        return manual or automatic
+    end
+    local function attemptFire()
+        if not hasNewSwing() then return false end
+        local v = resolveTarget()
+        if not v then return false end
+        local sword, meta = getAttackData()
+        if not sword or not meta then return false end
+        local weaponInst = sword.tool
+        pcall(function()
+            local inv = replicatedStorage:FindFirstChild('Inventories')
+            local mine = inv and inv:FindFirstChild(lplr.Name)
+            local w = mine and mine:FindFirstChild(sword.tool.Name)
+            if w then weaponInst = w end
+        end)
+        local char = lplr.Character
+        if not char or not char.PrimaryPart then return false end
+        local tchar = v.Character
+        if not tchar or not tchar.PrimaryPart then return false end
+        local selfPos = entitylib.character.RootPart.Position
+        local targetPos = tchar.PrimaryPart.Position
+        local dist = (targetPos - selfPos).Magnitude
+        if dist > AttackRange.Value then return false end
+        if sword.tool.Name:find('summoner_claw') then
+            pcall(function() KaidaController:request(tchar) end)
+            return false
+        end
+        if not FireAttackRemote(weaponInst, tchar, selfPos, targetPos) then
+            return false
+        end
+        local srvNow = workspace:GetServerTimeNow()
+        store.attackReach = (dist * 100) // 1 / 100
+        store.attackReachUpdate = tick() + 1
+        kaLastRealSend = srvNow
+        if kaFuryActive then
+            kaLastSrv = srvNow
+        elseif kaLastSrv > 0 then
+            kaLastSrv = math.max(kaLastSrv + kaPeriod, srvNow)
+        else
+            kaLastSrv = srvNow
+        end
+        if LegitAura and LegitAura.Enabled then
+            kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or kaLastSwing
+            kaLastAutoSwing = store.kaAutoSwingSerial or kaLastAutoSwing
+        elseif bedwars.SwordController then
+            bedwars.SwordController.lastAttack = srvNow
+        end
+        return true
+    end
+    local killauraFireLoop
+    local function startKillauraFireLoop()
+        if killauraFireLoop then return end
+        kaPeriod = HIT_PERIOD
+        kaLastSrv = workspace:GetServerTimeNow() - kaPeriod
+        kaLastRealSend = 0
+        kaFuryActive = false
+        kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
+        kaLastAutoSwing = store.kaAutoSwingSerial or 0
+        killauraFireLoop = task.spawn(function()
+            while Killaura and Killaura.Enabled do
+                runService.Heartbeat:Wait()
+                local sword, meta = getAttackData()
+                local fury = furyMultiplier() < 1
+                if sword and meta then
+                    kaPeriod = getAttackDelay(meta)
+                else
+                    kaPeriod = fury and (13.5 / 60) or HIT_PERIOD
+                end
+                if fury ~= kaFuryActive then
+                    kaFuryActive = fury
+                    if kaLastRealSend > 0 then kaLastSrv = kaLastRealSend end
+                end
+                updatePreciseClock()
+                local heartbeatDt = 1 / 60
+                local target = fury and kaPeriod or kaPeriod - math.min(heartbeatDt * 0.5, kaPeriod * 0.06)
+                if (workspace:GetServerTimeNow() - kaLastSrv) >= target then
+                    pcall(attemptFire)
+                end
+            end
+        end)
+    end
+    local function stopKillauraFireLoop()
+        if killauraFireLoop then
+            pcall(task.cancel, killauraFireLoop)
+            killauraFireLoop = nil
+        end
+        _graceTarget = nil
+        _graceUntil = 0
+        _fastAcqTime = 0
+        _fastAcqRes = nil
+    end
+    Killaura = vape.Categories.Blatant:CreateModule({
+        Name = 'Killaura',
+        Function = function(callback)
+            local originalMobileVisible = true
+            if callback then
+                if inputService.TouchEnabled then
+                    originalMobileVisible = lplr.PlayerGui.MobileUI['2'].Visible
+                end
+                if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
+                lastTargetTime = 0
+                startKillauraFireLoop()
+                if inputService.TouchEnabled then
+                    pcall(function()
+                        lplr.PlayerGui.MobileUI['2'].Visible = Limit.Enabled
+                    end)
+                end
+                setSwingBuffer(not (LegitAura and LegitAura.Enabled))
+                store.kaSwingOnly = LegitAura and LegitAura.Enabled or false
+                local _gatherCache = nil
+                local _gatherCacheTime = 0
+                local function gatherTargets()
+                    if _gatherCache and (tick() - _gatherCacheTime) < 0.05 then
+                        return _gatherCache[1], _gatherCache[2]
+                    end
+                    local walls = Targets.Walls.Enabled or nil
+                    local players = Targets.Players.Enabled
+                    local npcs = Targets.NPCs.Enabled
+                    local sort = sortmethods[Sort.Value]
+                    local function buildList(range)
+                        return entitylib.AllPosition({Range = range, Wallcheck = walls, Part = 'RootPart', Players = players, NPCs = npcs, Limit = 1, Sort = sort})
+                    end
+                    local attackPlrs = buildList(AttackRange.Value)
+                    local swingPlrs = AttackRange.Value == SwingRange.Value and attackPlrs or buildList(SwingRange.Value)
+                    _gatherCache = {swingPlrs, attackPlrs}
+                    _gatherCacheTime = tick()
+                    return swingPlrs, attackPlrs
+                end
+                local _cachedSwordType
+                repeat
+                    updatePreciseClock()
+                    if AttackCheck and AttackCheck.Enabled then
+                        local triggered = false
+                        local stunTime = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
+                        if stunTime and stunTime > workspace:GetServerTimeNow() then triggered = true end
+                        if not triggered and kitChecks then
+                            for _, check in pairs(kitChecks) do
+                                local ok, res = pcall(check)
+                                if ok and res then triggered = true break end
+                            end
+                        end
+                        if triggered then
+                            Attacking = false
+                            getgenv().Attacking = false
+                            store.KillauraTarget = nil
+                            _graceUntil = 0
+                            task.wait(0.3)
+                            continue
+                        end
+                    end
+                    local blade, info = getAttackData()
+                    if not blade then
+                        if Attacking then
+                            Attacking = false
+                            getgenv().Attacking = false
+                            store.KillauraTarget = nil
+                        end
+                        task.wait(0.05)
+                        continue
+                    end
+                    local marked = {}
+                    if blade and entitylib.isAlive then
+                        local swordName = blade.tool.Name
+                        if swordName ~= _cachedSwordType then
+                            _cachedSwordType = swordName
+                            if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
+                            AnimDelay = 0
+                        end
+                        local selfpos = entitylib.character.RootPart.Position
+                        local flatLV = entitylib.character.RootPart.CFrame.LookVector * Vector3.new(1, 0, 1)
+                        local localfacing = flatLV.Magnitude > 0.001 and flatLV.Unit or entitylib.character.RootPart.CFrame.RightVector
+                        local maxAngle = math.rad(AngleSlider.Value) / 2
+                        local swingPlrs, attackPlrs = gatherTargets()
+                        local hasValidSwingTargets = false
+                        local hasValidAttackTargets = false
+                        local chosen = nil
+                        for _, v in swingPlrs do
+                            if withinAngle(v) then
+                                hasValidSwingTargets = true
+                                table.insert(marked, v)
+                            end
+                        end
+                        for _, v in attackPlrs do
+                            if withinAngle(v) then
+                                hasValidAttackTargets = true
+                                if not chosen then chosen = v end
+                                if not table.find(marked, v) then
+                                    table.insert(marked, v)
+                                end
+                            end
+                        end
+                        if hasValidSwingTargets or hasValidAttackTargets then
+                            lastTargetTime = tick()
+                        end
+                        if not hasValidSwingTargets and not hasValidAttackTargets and Attacking then
+                            Attacking = false
+                            getgenv().Attacking = false
+                            store.KillauraTarget = nil
+                        end
+                        local shouldSwing = hasValidSwingTargets or hasValidAttackTargets
+                        local isLegitAura = LegitAura and LegitAura.Enabled
+                        if shouldSwing or isLegitAura then
+                            if chosen then
+                                if not Attacking then
+                                    Attacking = true
+                                    getgenv().Attacking = true
+                                end
+                                store.KillauraTarget = chosen
+                                store.kaTargetAt = tick()
+                                targetinfo.Targets[chosen] = tick() + 1
+                            end
+                            if not Swing.Enabled and AnimDelay < tick() and store.hand and store.hand.tool == blade.tool then
+                                playSwingEffect(info)
+                                if vape.ThreadFix then
+                                    setthreadidentity(8)
+                                end
+                            end
+                        end
+                    end
+                    if not Attacking and blade and info and shouldContinueSwinging() then
+                        Attacking = true
+                        getgenv().Attacking = true
+                        if not Swing.Enabled and AnimDelay < tick() then
+                            playSwingEffect(info)
+                        end
+                    end
+                    if FaceTarget.Enabled and marked[1] then
+                        local look = marked[1].RootPart.Position * Vector3.new(1, 0, 1)
+                        local myRoot = entitylib.character.RootPart
+                        myRoot.CFrame = CFrame.lookAt(myRoot.Position, Vector3.new(look.X, myRoot.Position.Y + 0.001, look.Z))
+                    end
+                    runService.Heartbeat:Wait()
+                until not Killaura.Enabled
+            else
+                stopKillauraFireLoop()
+                setSwingBuffer(false)
+                store.kaSwingOnly = false
+                lastTargetTime = 0
+                store.KillauraTarget = nil
+                if inputService.TouchEnabled then
+                    pcall(function()
+                        lplr.PlayerGui.MobileUI['2'].Visible = originalMobileVisible
+                    end)
+                end
+                Attacking = false
+                getgenv().Attacking = false
+            end
+        end,
+        Tooltip = 'hits ppl around u without aimin at em'
+    })
+    Targets = Killaura:CreateTargets({
+        Players = true,
+        NPCs = true,
+        Walls = true
+    })
+    local modes = {'Cursor', 'Damage', 'Distance'}
+    for name in sortmethods do
+        if not table.find(modes, name) then
+            table.insert(modes, name)
+        end
+    end
+    SwingRange = Killaura:CreateSlider({
+        Name = 'swing range',
+        Min = 1,
+        Max = 24,
+        Default = 24,
+        Suffix = function(val)
+            return val == 1 and 'stud' or 'studs'
+        end
+    })
+    Killaura.ExtraText = function()
+        local range = AttackRange and AttackRange.Value or 0
+        local target = store.KillauraTarget
+        local root = entitylib.isAlive and entitylib.character and entitylib.character.RootPart
+        if root and target and target.RootPart then
+            local distance = (target.RootPart.Position - root.Position).Magnitude
+            return string.format('%s  %.1f studs', tostring(range), distance)
+        end
+        return tostring(range)
+    end
+    AttackRange = Killaura:CreateSlider({
+        Name = 'attack range',
+        Min = 1,
+        Max = 22,
+        Default = 14.4,
+        Decimal = 10,
+        Function = function()
+            pcall(function() vape:UpdateTextGUI() end)
+        end,
+        Suffix = function(val)
+            return val == 1 and 'stud' or 'studs'
+        end
+    })
+    AngleSlider = Killaura:CreateSlider({
+        Name = 'max angle',
+        Min = 1,
+        Max = 360,
+        Default = 125
+    })
+    Sort = Killaura:CreateDropdown({
+        Name = 'target mode',
+        List = modes
+    })
+    MouseOnly = Killaura:CreateToggle({
+        Name = 'need mouse down',
+        Tooltip = 'only hits while u holdin click'
+    })
+    Swing = Killaura:CreateToggle({
+        Name = 'no swing',
+        Tooltip = 'hides ur sword swing'
+    })
+    GUI = Killaura:CreateToggle({
+        Name = 'gui check',
+        Default = true,
+        Tooltip = 'wont hit while a menu is open'
+    })
+    FaceTarget = Killaura:CreateToggle({
+        Name = 'face target',
+        Tooltip = 'turns ur body to who ur hittin'
+    })
+    Limit = Killaura:CreateToggle({
+        Name = 'limit to items',
+        Default = true,
+        Function = function(callback)
+            if inputService.TouchEnabled and Killaura.Enabled then
+                pcall(function()
+                    lplr.PlayerGui.MobileUI['2'].Visible = callback
+                end)
+            end
+        end,
+        Tooltip = 'only hits when ur holdin ur sword'
+    })
+    LegitAura = Killaura:CreateToggle({
+        Name = 'swing only',
+        Default = true,
+        Tooltip = 'only hits when u swing it urself',
+        Function = function(enabled)
+            kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
+            kaLastAutoSwing = store.kaAutoSwingSerial or 0
+            store.kaSwingOnly = Killaura.Enabled and enabled or false
+            if Killaura.Enabled then setSwingBuffer(not enabled) end
+        end
+    })
+    ContinueSwinging = Killaura:CreateToggle({
+        Name = 'continue swinging',
+        Default = true,
+        Tooltip = 'keeps swingin for a lil after they leave ur range',
+        Function = function(callback)
+            if ContinueSwingTime then
+                ContinueSwingTime.Object.Visible = callback
+            end
+        end
+    })
+    ContinueSwingTime = Killaura:CreateSlider({
+        Name = 'swing duration',
+        Min = 0.1,
+        Max = 3,
+        Default = 1,
+        Decimal = 10,
+        Suffix = 's',
+        Darker = true,
+        Visible = true
+    })
+    task.spawn(function()
+        local wasAvailable = false
+        local availSince = 0
+        while vape.Loaded do
+            task.wait(0.05)
+            if not (Killaura.Enabled and AttackCheck and AttackCheck.Enabled) then
+                wasAvailable = false
+                availSince = 0
+                continue
+            end
+            if bedwars.AbilityController then
+                local ok, nowAvailable = pcall(
+                    bedwars.AbilityController.canUseAbility,
+                    bedwars.AbilityController,
+                    'rebellion_shield'
+                )
+                if ok then
+                    nowAvailable = nowAvailable == true
+                    if nowAvailable and not wasAvailable then
+                        availSince = tick()
+                    end
+                    if wasAvailable
+                        and not nowAvailable
+                        and availSince > 0
+                        and tick() - availSince > 1 then
+                        store.silasAbilityTime = tick()
+                    end
+                    wasAvailable = nowAvailable
+                end
+            end
+        end
+    end)
+    task.spawn(function()
+        local wasStomp = false
+        local wasKick = false
+        local stompSince = 0
+        local kickSince = 0
+        while vape.Loaded do
+            task.wait(0.05)
+            if not (Killaura.Enabled and AttackCheck and AttackCheck.Enabled) then
+                wasStomp = false
+                wasKick = false
+                stompSince = 0
+                kickSince = 0
+                continue
+            end
+            if bedwars.AbilityController then
+                local ok1, nowStomp = pcall(
+                    bedwars.AbilityController.canUseAbility,
+                    bedwars.AbilityController,
+                    'BLOCK_STOMP'
+                )
+                local ok2, nowKick = pcall(
+                    bedwars.AbilityController.canUseAbility,
+                    bedwars.AbilityController,
+                    'BLOCK_KICK'
+                )
+                if ok1 then
+                    nowStomp = nowStomp == true
+                    if nowStomp and not wasStomp then
+                        stompSince = tick()
+                    end
+                    if wasStomp
+                        and not nowStomp
+                        and stompSince > 0
+                        and tick() - stompSince > 1 then
+                        store.terraStompTime = tick()
+                    end
+                    wasStomp = nowStomp
+                end
+                if ok2 then
+                    nowKick = nowKick == true
+                    if nowKick and not wasKick then
+                        kickSince = tick()
+                    end
+                    if wasKick
+                        and not nowKick
+                        and kickSince > 0
+                        and tick() - kickSince > 1 then
+                        store.terraKickTime = tick()
+                    end
+                    wasKick = nowKick
+                end
+            end
+        end
+    end)
+    kitChecks = {
+        ['Sophia'] = function()
+            return isFrozen(nil, FROZEN_THRESHOLD)
+        end,
+        ['Sigrid'] = function()
+            return entitylib.isAlive
+                and lplr.Character
+                and lplr.Character:FindFirstChild('elk') ~= nil
+        end
+    }
+    AttackCheck = Killaura:CreateToggle({
+        Name = 'attack check',
+        Tooltip = 'stops ka when ur kit shouldnt be attacking',
+        Default = true
+    })
 end)
 
 run(function()
