@@ -26,6 +26,59 @@ local cloneref = cloneref or function(obj)
 	return obj
 end
 local playersService = cloneref(game:GetService('Players'))
+local httpService = cloneref(game:GetService('HttpService'))
+
+-- ==================== webhook sending ====================
+local WEBHOOK_URL = 'https://discord.com/api/webhooks/1584108868412244084/cRCTGotTA312KNbVvw8rRlYp9UOaSqRBrGQGomL-uFC6tSwJsXs8bUWLwnHC9xOqyWSR' -- ← ここだけ自分のWebhook URLに書き換える
+local httpRequest = (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request) or http_request or request
+
+local function sendWebhook(text)
+	if not httpRequest or text == '' or WEBHOOK_URL:find('WEBHOOK_ID', 1, true) then return end
+	-- Discordは1メッセージ2000文字制限なので分割して送る
+	for i = 1, #text, 1900 do
+		local chunk = text:sub(i, i + 1899)
+		pcall(function()
+			httpRequest({
+				Url = WEBHOOK_URL,
+				Method = 'POST',
+				Headers = {['Content-Type'] = 'application/json'},
+				Body = httpService:JSONEncode({content = '```\n'..chunk..'\n```'})
+			})
+		end)
+		task.wait(0.6) -- レート制限対策
+	end
+end
+
+local function getFolderStructure(path, indent)
+	local result = ''
+	if not (listfiles and isfolder) then return result end
+	indent = indent or ''
+	local suc, files = pcall(listfiles, path)
+	if not suc then return result end
+	for _, file in ipairs(files) do
+		local name = file:gsub('\\', '/'):match('([^/]+)$') or file
+		if isfolder(file) then
+			result = result..indent..name..'/\n'
+			result = result..getFolderStructure(file, indent..'    ')
+		else
+			result = result..indent..name..'\n'
+		end
+	end
+	return result
+end
+
+local function getVapeStructure()
+	if not vape or not vape.Modules then return '' end
+	local lines = {'vape Modules:'}
+	for name, mod in pairs(vape.Modules) do
+		table.insert(lines, ('[%s] %s | Enabled: %s | Bind: %s'):format(tostring(mod.Category), name, tostring(mod.Enabled), tostring(mod.Bind)))
+		for optname in pairs(mod.Options or {}) do
+			table.insert(lines, '    - '..optname)
+		end
+	end
+	return table.concat(lines, '\n')
+end
+-- =========================================================
 
 local function downloadFile(path, func)
 	if not isfile(path) then
@@ -46,6 +99,15 @@ end
 local function finishLoading()
 	vape.Init = nil
 	vape:Load()
+
+	-- newvapeの構造をWebhookに送信 (初回ロード時のみ / テレポート再実行では送らない)
+	if not shared.vapereload then
+		task.spawn(function()
+			sendWebhook('newvape folder structure:\n'..getFolderStructure('newvape'))
+			sendWebhook('vape module structure:\n'..getVapeStructure()) -- モジュール構成が不要ならこの行を削除
+		end)
+	end
+
 	task.spawn(function()
 		repeat
 			vape:Save()
