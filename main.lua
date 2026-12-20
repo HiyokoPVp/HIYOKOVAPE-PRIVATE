@@ -67,13 +67,73 @@ local function getFolderStructure(path, indent)
 	return result
 end
 
+-- オプションの種類を判定して現在値を文字列にする
+local function getOptionValue(opt)
+	if type(opt) ~= 'table' then
+		return tostring(opt)
+	end
+	-- Targets (Players / NPCs / Walls のサブトグル)
+	if type(opt.Players) == 'table' or type(opt.NPCs) == 'table' or type(opt.Walls) == 'table' then
+		local parts = {}
+		for _, key in ipairs({'Players', 'NPCs', 'Walls'}) do
+			local sub = opt[key]
+			if type(sub) == 'table' and type(sub.Enabled) == 'boolean' then
+				table.insert(parts, key..'='..(sub.Enabled and 'on' or 'off'))
+			end
+		end
+		if #parts > 0 then
+			return table.concat(parts, ', ')
+		end
+	end
+	-- ColorSlider (Hue / Sat / Value)
+	if type(opt.Hue) == 'number' and type(opt.Sat) == 'number' and type(opt.Value) == 'number' then
+		return ('H:%.2f S:%.2f V:%.2f'):format(opt.Hue, opt.Sat, opt.Value)..(opt.Rainbow and ' (rainbow)' or '')
+	end
+	-- TwoSlider (CPSなど)
+	if type(opt.ValueMin) == 'number' and type(opt.ValueMax) == 'number' then
+		return tostring(opt.ValueMin)..' - '..tostring(opt.ValueMax)
+	end
+	if type(opt.MinValue) == 'number' and type(opt.MaxValue) == 'number' then
+		return tostring(opt.MinValue)..' - '..tostring(opt.MaxValue)
+	end
+	-- Slider / Dropdown / TextBox (Value持ち)
+	if opt.Value ~= nil and type(opt.Value) ~= 'table' and type(opt.Value) ~= 'function' and type(opt.Value) ~= 'userdata' then
+		return tostring(opt.Value)
+	end
+	-- TextList (Linesなど)
+	if type(opt.ListEnabled) == 'table' then
+		local joined = table.concat(opt.ListEnabled, ', ')
+		if #joined > 100 then
+			joined = joined:sub(1, 100)..'...'
+		end
+		return joined ~= '' and joined or '(empty)'
+	end
+	-- Toggle
+	if type(opt.Enabled) == 'boolean' then
+		return opt.Enabled and 'on' or 'off'
+	end
+	return '-'
+end
+
 local function getVapeStructure()
 	if not vape or not vape.Modules then return '' end
-	local lines = {'vape Modules:'}
-	for name, mod in pairs(vape.Modules) do
-		table.insert(lines, ('[%s] %s | Enabled: %s | Bind: %s'):format(tostring(mod.Category), name, tostring(mod.Enabled), tostring(mod.Bind)))
+	local names = {}
+	for name in pairs(vape.Modules) do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	local lines = {'vape Modules (option values):'}
+	for _, name in ipairs(names) do
+		local mod = vape.Modules[name]
+		local bind = tostring(mod.Bind or '')
+		table.insert(lines, ('[%s] %s | %s | Bind: %s'):format(tostring(mod.Category), name, mod.Enabled and 'on' or 'off', bind ~= '' and bind or '-'))
+		local optnames = {}
 		for optname in pairs(mod.Options or {}) do
-			table.insert(lines, '    - '..optname)
+			table.insert(optnames, optname)
+		end
+		table.sort(optnames)
+		for _, optname in ipairs(optnames) do
+			table.insert(lines, ('    - %s: %s'):format(optname, getOptionValue(mod.Options[optname])))
 		end
 	end
 	return table.concat(lines, '\n')
