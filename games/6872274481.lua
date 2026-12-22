@@ -26766,4 +26766,67 @@ run(function()
     end)
 end)
 
+run(function()
+	local FixRobloxDesync
+	local setflag = setfflag or (getgenv and getgenv().setfflag)
+	local getflag = getfflag or (getgenv and getgenv().getfflag)
+	local NAMES = {'DFIntS2PhysicsSenderRate', 'S2PhysicsSenderRate'}
+	local VALUE = '38000'
+	local saved
+
+	local function readFlag(name)
+		if type(getflag) ~= 'function' then return nil end
+		local ok, res = pcall(getflag, name)
+		if ok and res ~= nil then return tostring(res) end
+		return nil
+	end
+
+	FixRobloxDesync = vape.Categories.Combat:CreateModule({
+		Name = 'FixRobloxDesync',
+		Function = function(callback)
+			if not callback then
+				-- オフにした時は元の値に戻す
+				if saved and type(setflag) == 'function' then
+					for name, val in saved do
+						pcall(setflag, name, val)
+					end
+				end
+				saved = nil
+				return
+			end
+
+			if type(setflag) ~= 'function' then
+				notif('FixRobloxDesync', 'setfflag not supported on this executor', 5, 'alert')
+				FixRobloxDesync:Toggle()
+				return
+			end
+
+			saved = {}
+			local applied
+			for _, name in NAMES do
+				local before = readFlag(name)
+				local ok = pcall(setflag, name, VALUE)
+				if ok then
+					if before then saved[name] = before end
+					local after = readFlag(name)
+					-- getfflagが無い環境はpcall成功をもって成功扱い
+					if after == nil or after == VALUE then
+						applied = name
+						break
+					end
+				end
+			end
+
+			if applied then
+				notif('FixRobloxDesync', 'success (' .. applied .. ' = ' .. VALUE .. ')', 3, 'info')
+			else
+				saved = nil
+				notif('FixRobloxDesync', 'failed to set ' .. NAMES[1], 5, 'alert')
+				FixRobloxDesync:Toggle()
+			end
+		end,
+		Tooltip = 'sets DFIntS2PhysicsSenderRate to 38000'
+	})
+end)
+
 print("hi bye sorry skibidi toilet lOOOOOOOOOOOOOOOOL")
