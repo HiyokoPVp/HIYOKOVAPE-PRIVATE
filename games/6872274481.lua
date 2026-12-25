@@ -6348,54 +6348,6 @@ run(function()
 	local idChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 	local kindRank = {gloop = 1, arrow = 2, ball = 3, kit = 4}
 
-	local function getTargetGravity(ent)
-		local char = ent.Character
-		local gravity = workspace.Gravity
-		local balloons = char and char:GetAttribute('InflatedBalloons')
-		if balloons and balloons > 0 then
-			gravity = balloonGravity(balloons, char)
-		end
-		if char and char.PrimaryPart and char.PrimaryPart:FindFirstChild('rbxassetid://8200754399') then
-			gravity = 6
-		end
-		if ent.Player and ent.Player:GetAttribute('IsOwlTarget') then
-			for _, owl in collectionService:GetTagged('Owl') do
-				if owl:GetAttribute('Target') == ent.Player.UserId and owl:GetAttribute('Status') == 2 then
-					gravity = 0
-					break
-				end
-			end
-		end
-		return gravity
-	end
-
-	local function getTargetVelocity(ent, projType)
-		if projType == 'telepearl' then return Vector3.zero end
-		return ent.RootPart.AssemblyLinearVelocity or ent.RootPart.Velocity or Vector3.zero
-	end
-
-	local function solveShot(shot, point)
-		local plr = shot.plr
-		local root = plr.RootPart
-		local airborne = shot.airborne
-		if airborne == nil then
-			airborne = (plr.Humanoid and plr.Humanoid.FloorMaterial == Enum.Material.Air) or math.abs(shot.velocity.Y) > 0.01
-		end
-		local jump = shot.jump
-		if jump == nil then
-			jump = plr.Jumping and 42.6 or nil
-		end
-		local c1, i1, f1 = prediction.SolveTrajectory(shot.origin, shot.speed, shot.gravity, point, shot.velocity, shot.playerGravity, plr.HipHeight, jump, shot.rayCheck, airborne, root.Position, root, nil, true, shot.leadAlpha)
-		if not c1 then return nil end
-		local s1 = prediction.GetSpawnPosition(shot.origin, c1, shot.rx, shot.ry, shot.rz)
-		local c2, i2, f2 = prediction.SolveTrajectory(s1, shot.speed, shot.gravity, point, shot.velocity, shot.playerGravity, plr.HipHeight, jump, shot.rayCheck, airborne, root.Position, root, nil, true, shot.leadAlpha)
-		if c2 and f2 then
-			c1, i1, f1 = shot.origin + (c2 - s1), i2, f2
-			s1 = prediction.GetSpawnPosition(shot.origin, c1, shot.rx, shot.ry, shot.rz)
-		end
-		return c1, f1, s1, i1
-	end
-
 	local function dgc(key)
 		local d = fast.dg
 		if d then d[key] = (d[key] or 0) + 1 end
