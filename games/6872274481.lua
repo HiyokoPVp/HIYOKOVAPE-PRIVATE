@@ -28449,4 +28449,435 @@ run(function()
 	})
 end)
 
+run(function()
+	local UPDATE_INTERVAL = 0.1
+	local teamColors = getgenv().aeroTeamColors or {
+		[1] = {name = 'blue', color = Color3.fromRGB(85, 150, 255)},
+		[2] = {name = 'orange', color = Color3.fromRGB(255, 150, 50)},
+		[3] = {name = 'pink', color = Color3.fromRGB(255, 100, 200)},
+		[4] = {name = 'yellow', color = Color3.fromRGB(255, 255, 50)},
+		[5] = {name = 'brown', color = Color3.fromRGB(139, 69, 19)},
+		[6] = {name = 'white', color = Color3.fromRGB(255, 255, 255)},
+		[7] = {name = 'cyan', color = Color3.fromRGB(120, 255, 255)},
+		[8] = {name = 'purple', color = Color3.fromRGB(180, 90, 255)},
+	}
+
+	local BedHealth
+	local updateHud
+	local requestUpdate
+
+	local guiRefs
+	local everFoundBed = false
+	local lastUpdate = 0
+	local dragHooked = false
+
+	-- チーム識別子を正規化（数値ID / 文字列 / Teamインスタンス対応）
+	local function teamKey(value)
+		if value == nil then return nil end
+		local num = tonumber(value)
+		if num then return tostring(num) end
+		if typeof(value) == 'Instance' then
+			return string.lower(tostring(value.Name))
+		end
+		return string.lower(tostring(value))
+	end
+
+	local function getTeamKey(obj)
+		if not obj then return nil end
+		local ok, raw = pcall(function()
+			return obj:GetAttribute('TeamID') or obj:GetAttribute('TeamId') or obj:GetAttribute('Team') or obj.Team
+		end)
+		if not ok then return nil end
+		return teamKey(raw)
+	end
+
+	local function getMyTeamKey()
+		return getTeamKey(lplr) or (lplr.Character and getTeamKey(lplr.Character))
+	end
+
+	local function getTeamInfo(myTeamKey)
+		if not myTeamKey then return nil end
+		local id = tonumber(myTeamKey)
+		if id and teamColors[id] then return teamColors[id] end
+		for _, info in pairs(teamColors) do
+			if string.lower(info.name) == myTeamKey then
+				return info
+			end
+		end
+		return nil
+	end
+
+	local function getBedPosition(bed)
+		if not bed or not bed.Parent then return nil end
+		if bed:IsA('BasePart') then
+			return bed.Position
+		elseif bed:IsA('Model') then
+			if bed.PrimaryPart then return bed.PrimaryPart.Position end
+			local part = bed:FindFirstChildWhichIsA('BasePart', true)
+			if part then return part.Position end
+			return bed:GetPivot().Position
+		end
+		return nil
+	end
+
+	local function findMyBed()
+		local beds = collectionService:GetTagged('bed')
+		local myTeamKey = getMyTeamKey()
+		if myTeamKey then
+			for _, bed in ipairs(beds) do
+				if bed and bed.Parent and getTeamKey(bed) == myTeamKey then
+					return bed
+				end
+			end
+		end
+		local rawTeam = lplr:GetAttribute('Team')
+		if rawTeam ~= nil then
+			local noBreakAttr = 'Team' .. tostring(rawTeam) .. 'NoBreak'
+			for _, bed in ipairs(beds) do
+				if bed and bed.Parent and bed:GetAttribute(noBreakAttr) then
+					return bed
+				end
+			end
+		end
+		return nil
+	end
+
+	local function readBedHealth(bed)
+		local health, maxHealth
+		local bedPos = getBedPosition(bed)
+		if bedPos then
+			local ok, h, mh = pcall(function()
+				local controller = bedwars and bedwars.BlockController
+				local blockStore = controller and controller:getStore()
+				local pos = controller and controller:getBlockPosition(bedPos)
+				local data = blockStore and pos and blockStore:getBlockData(pos)
+				local hVal = data and (data:GetAttribute('1') or data:GetAttribute('Health'))
+				if hVal == nil then
+					hVal = bed:GetAttribute('Health') or bed:GetAttribute('1')
+				end
+				local mVal = bed:GetAttribute('MaxHealth') or (data and data:GetAttribute('MaxHealth'))
+				if mVal == nil then
+					local meta = bedwars and bedwars.ItemMeta and bedwars.ItemMeta[bed.Name]
+					mVal = meta and meta.block and meta.block.health
+				end
+				return hVal, mVal
+			end)
+			if ok then
+				health, maxHealth = h, mh
+			end
+		end
+		if health == nil then
+			local ok, h = pcall(function()
+				return bed:GetAttribute('Health') or bed:GetAttribute('1')
+			end)
+			if ok then health = h end
+		end
+		if maxHealth == nil then
+			local ok, mh = pcall(function()
+				return bed:GetAttribute('MaxHealth')
+			end)
+			if ok then maxHealth = mh end
+		end
+		health = tonumber(health)
+		maxHealth = tonumber(maxHealth)
+		if maxHealth == nil or maxHealth <= 0 then
+			maxHealth = health and math.max(health, 1) or 1
+		end
+		if health == nil then health = maxHealth end
+		if health < 0 then health = 0 end
+		return health, maxHealth
+	end
+
+	local function formatNumber(n)
+		n = tonumber(n) or 0
+		local rounded = math.floor(n + 0.5)
+		if math.abs(n - rounded) < 0.05 then
+			return tostring(rounded)
+		end
+		return string.format('%.1f', n)
+	end
+
+	local function ensureGui()
+		if guiRefs and guiRefs.gui and guiRefs.gui.Parent then return end
+		local guiParent = (vape and vape.gui and vape.gui.Parent) or coreGui or lplr:FindFirstChildOfClass('PlayerGui')
+		if not guiParent then return end
+
+		local bedGui = Instance.new('ScreenGui')
+		bedGui.Name = 'BedHealthGUI'
+		bedGui.ResetOnSpawn = false
+		bedGui.IgnoreGuiInset = true
+		bedGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		bedGui.DisplayOrder = 5
+		bedGui.Enabled = false
+		bedGui.Parent = guiParent
+
+		local root = Instance.new('Frame')
+		root.Name = 'MainFrame'
+		root.Size = UDim2.fromOffset(236, 56)
+		root.Position = UDim2.new(0, 20, 0.35, 0)
+		root.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+		root.BackgroundTransparency = 0.12
+		root.BorderSizePixel = 0
+		root.Active = true
+		root.Parent = bedGui
+
+		local corner = Instance.new('UICorner')
+		corner.CornerRadius = UDim.new(0, 8)
+		corner.Parent = root
+
+		local stroke = Instance.new('UIStroke')
+		stroke.Color = Color3.fromRGB(65, 70, 85)
+		stroke.Thickness = 1
+		stroke.Parent = root
+
+		local accent = Instance.new('Frame')
+		accent.Name = 'Accent'
+		accent.Size = UDim2.new(0, 4, 1, -16)
+		accent.Position = UDim2.fromOffset(8, 8)
+		accent.BackgroundColor3 = Color3.fromRGB(150, 150, 165)
+		accent.BorderSizePixel = 0
+		accent.Parent = root
+
+		local accentCorner = Instance.new('UICorner')
+		accentCorner.CornerRadius = UDim.new(0, 2)
+		accentCorner.Parent = accent
+
+		local title = Instance.new('TextLabel')
+		title.Name = 'Title'
+		title.Size = UDim2.fromOffset(64, 16)
+		title.Position = UDim2.fromOffset(20, 8)
+		title.BackgroundTransparency = 1
+		title.Font = Enum.Font.GothamBold
+		title.Text = 'MY BED'
+		title.TextColor3 = Color3.fromRGB(245, 245, 250)
+		title.TextSize = 13
+		title.TextXAlignment = Enum.TextXAlignment.Left
+		title.Parent = root
+
+		local value = Instance.new('TextLabel')
+		value.Name = 'HealthText'
+		value.Size = UDim2.new(1, -94, 0, 16)
+		value.Position = UDim2.fromOffset(84, 8)
+		value.BackgroundTransparency = 1
+		value.Font = Enum.Font.GothamBold
+		value.Text = ''
+		value.TextColor3 = Color3.fromRGB(235, 235, 240)
+		value.TextSize = 13
+		value.TextXAlignment = Enum.TextXAlignment.Right
+		value.Parent = root
+
+		local barBg = Instance.new('Frame')
+		barBg.Name = 'HealthBar'
+		barBg.Size = UDim2.new(1, -36, 0, 10)
+		barBg.Position = UDim2.fromOffset(20, 36)
+		barBg.BackgroundColor3 = Color3.fromRGB(45, 48, 60)
+		barBg.BorderSizePixel = 0
+		barBg.Parent = root
+
+		local barCorner = Instance.new('UICorner')
+		barCorner.CornerRadius = UDim.new(1, 0)
+		barCorner.Parent = barBg
+
+		local barFill = Instance.new('Frame')
+		barFill.Name = 'Fill'
+		barFill.Size = UDim2.new(1, 0, 1, 0)
+		barFill.BackgroundColor3 = Color3.fromRGB(80, 220, 120)
+		barFill.BorderSizePixel = 0
+		barFill.Parent = barBg
+
+		local fillCorner = Instance.new('UICorner')
+		fillCorner.CornerRadius = UDim.new(1, 0)
+		fillCorner.Parent = barFill
+
+		guiRefs = {
+			gui = bedGui,
+			root = root,
+			accent = accent,
+			title = title,
+			value = value,
+			barBg = barBg,
+			barFill = barFill
+		}
+
+		if not dragHooked then
+			dragHooked = true
+			local dragging = false
+			local dragStart
+			local startPos
+
+			BedHealth:Clean(root.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					dragging = true
+					dragStart = input.Position
+					startPos = root.Position
+				end
+			end))
+
+			BedHealth:Clean(inputService.InputChanged:Connect(function(input)
+				if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+					local delta = input.Position - dragStart
+					root.Position = UDim2.new(
+						startPos.X.Scale,
+						startPos.X.Offset + delta.X,
+						startPos.Y.Scale,
+						startPos.Y.Offset + delta.Y
+					)
+				end
+			end))
+
+			BedHealth:Clean(inputService.InputEnded:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					dragging = false
+				end
+			end))
+		end
+	end
+
+	local function destroyGui()
+		dragHooked = false
+		if guiRefs then
+			if guiRefs.gui then
+				pcall(function()
+					guiRefs.gui:Destroy()
+				end)
+			end
+			guiRefs = nil
+		end
+	end
+
+	BedHealth = vape.Categories.Minigames:CreateModule({
+		Name = 'BedHealth',
+		Function = function(callback)
+			if callback then
+				lastUpdate = 0
+				updateHud()
+				BedHealth:Clean(runService.Heartbeat:Connect(function()
+					local now = tick()
+					if now - lastUpdate < UPDATE_INTERVAL then return end
+					lastUpdate = now
+					updateHud()
+				end))
+				BedHealth:Clean(collectionService:GetInstanceAddedSignal('bed'):Connect(function()
+					lastUpdate = 0
+				end))
+				BedHealth:Clean(collectionService:GetInstanceRemovedSignal('bed'):Connect(function()
+					lastUpdate = 0
+				end))
+			else
+				destroyGui()
+			end
+		end,
+		Tooltip = 'shows your own bed health on a draggable HUD'
+	})
+
+	local ShowHudToggle = BedHealth:CreateToggle({
+		Name = 'Show HUD',
+		Default = true,
+		Function = function()
+			if requestUpdate then requestUpdate() end
+		end
+	})
+
+	local ShowMaxToggle = BedHealth:CreateToggle({
+		Name = 'Show Max HP',
+		Default = true,
+		Function = function()
+			if requestUpdate then requestUpdate() end
+		end
+	})
+
+	local ShowPercentToggle = BedHealth:CreateToggle({
+		Name = 'Show Percent',
+		Default = false,
+		Function = function()
+			if requestUpdate then requestUpdate() end
+		end
+	})
+
+	local HideDestroyedToggle = BedHealth:CreateToggle({
+		Name = 'Hide When Destroyed',
+		Default = false,
+		Function = function()
+			if requestUpdate then requestUpdate() end
+		end
+	})
+
+	updateHud = function()
+		if not BedHealth.Enabled then return end
+		if ShowHudToggle and not ShowHudToggle.Enabled then
+			if guiRefs and guiRefs.gui then
+				guiRefs.gui.Enabled = false
+			end
+			return
+		end
+
+		ensureGui()
+		if not guiRefs or not guiRefs.gui then return end
+
+		local myTeamKey = getMyTeamKey()
+		local teamInfo = getTeamInfo(myTeamKey)
+		local accentColor = teamInfo and teamInfo.color or Color3.fromRGB(150, 150, 165)
+
+		local bed = findMyBed()
+		if not bed and store.matchState == 0 then
+			everFoundBed = false
+		end
+
+		local guiVisible = true
+		if bed then
+			everFoundBed = true
+			local health, maxHealth = readBedHealth(bed)
+			local pct = math.clamp(health / maxHealth, 0, 1)
+
+			local text
+			if ShowMaxToggle.Enabled then
+				text = formatNumber(health) .. ' / ' .. formatNumber(maxHealth)
+			else
+				text = formatNumber(health)
+			end
+			if ShowPercentToggle.Enabled then
+				text ..= ' (' .. math.floor(pct * 100 + 0.5) .. '%)'
+			end
+
+			guiRefs.title.Text = 'MY BED'
+			guiRefs.value.Text = text
+			guiRefs.value.TextColor3 = Color3.fromRGB(235, 235, 240)
+			guiRefs.barFill.Size = UDim2.new(pct, 0, 1, 0)
+			if pct > 0.5 then
+				guiRefs.barFill.BackgroundColor3 = Color3.fromRGB(80, 220, 120)
+			elseif pct > 0.25 then
+				guiRefs.barFill.BackgroundColor3 = Color3.fromRGB(245, 200, 70)
+			else
+				guiRefs.barFill.BackgroundColor3 = Color3.fromRGB(245, 80, 80)
+			end
+			guiRefs.accent.BackgroundColor3 = accentColor
+		elseif everFoundBed then
+			guiRefs.title.Text = 'MY BED'
+			guiRefs.value.Text = 'DESTROYED'
+			guiRefs.value.TextColor3 = Color3.fromRGB(255, 95, 95)
+			guiRefs.barFill.Size = UDim2.new(0, 0, 1, 0)
+			guiRefs.barFill.BackgroundColor3 = Color3.fromRGB(245, 80, 80)
+			guiRefs.accent.BackgroundColor3 = Color3.fromRGB(245, 80, 80)
+			if HideDestroyedToggle.Enabled then
+				guiVisible = false
+			end
+		else
+			guiRefs.title.Text = 'MY BED'
+			guiRefs.value.Text = 'Waiting for bed...'
+			guiRefs.value.TextColor3 = Color3.fromRGB(165, 175, 195)
+			guiRefs.barFill.Size = UDim2.new(0, 0, 1, 0)
+			guiRefs.accent.BackgroundColor3 = accentColor
+		end
+
+		guiRefs.gui.Enabled = guiVisible
+	end
+
+	requestUpdate = function()
+		lastUpdate = 0
+		if BedHealth.Enabled and updateHud then
+			updateHud()
+		end
+	end
+end)
+
 print("hi bye sorry skibidi toilet lOOOOOOOOOOOOOOOOL")
