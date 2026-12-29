@@ -23552,7 +23552,7 @@ run(function()
     RangeSlider = Beekeeper:CreateSlider({
         Name = 'Range',
         Min = 1,
-        Max = 10,
+        Max = 15,
         Default = 10,
         Decimal = 1,
         Suffix = ' studs',
