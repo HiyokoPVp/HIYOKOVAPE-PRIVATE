@@ -27742,12 +27742,12 @@ run(function()
 				CircleObject.NumSides = 100
 				CircleObject.Thickness = CircleThickness and CircleThickness.Value or 1
 				CircleObject.Transparency = 1 - (CircleTransparency and CircleTransparency.Value or 0.5)
-				CircleObject.Visible = ProjectileAimbot.Enabled
+				CircleObject.Visible = (ProjectileAimbot and ProjectileAimbot.Enabled) or false
 				if circleConn then circleConn:Disconnect() end
 				circleConn = runService.RenderStepped:Connect(function()
 					if CircleObject then
 						CircleObject.Position = getMouseOrigin()
-						CircleObject.Visible = ProjectileAimbot.Enabled
+						CircleObject.Visible = (ProjectileAimbot and ProjectileAimbot.Enabled) or false
 					end
 				end)
 			else
