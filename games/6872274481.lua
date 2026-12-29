@@ -22879,11 +22879,11 @@ run(function()
     local Beekeeper
     local isRealBee
     local CollectionToggle
-	local LimitToNet
-	local HiveLimit
-	local function maxHiveLevel()
-		return HiveLimit and HiveLimit.Value or 12
-	end
+    local LimitToNet
+    local HiveLimit
+    local function maxHiveLevel()
+        return HiveLimit and HiveLimit.Value or 12
+    end
     local maxedBeehives = {}
     local maxedNotificationSent = {}
     local CollectionDelay
@@ -22902,9 +22902,13 @@ run(function()
     local DepositDelay
     local DepositDelaySlider
     local DepositRange
-    local ESPLimitToNet  
+    local ESPLimitToNet
     local collectionRunning = false
     local depositRunning = false
+    local beesEspHooked = {}
+    local beehiveEspHooked = false
+    local remoteMissingNotified = false
+    local beeCollections = {}
     local BeesFolder = Instance.new('Folder')
     BeesFolder.Parent = vape.gui
     local BeehiveFolder = Instance.new('Folder')
@@ -22914,6 +22918,44 @@ run(function()
     local lastNotification = 0
     local spawnQueue = {}
     local notificationCooldown = 1
+
+    -- FIX (12-26-2026 build): pickup remote renamed to PickUpBee.
+    -- VERIFIED: dump PlayerScripts/TS/controllers/game/items/bee-net/bee-net-controller.lua
+    --   default.Client:Get("PickUpBee"):SendToServer({ beeId = ... })
+    -- UNVERIFIED-CANDIDATE for builds newer than 12-26-2026: re-dump that file and
+    -- check the string inside default.Client:Get(...) if collection stops again.
+    local BEE_PICKUP_REMOTE = 'PickUpBee'
+    local function getNetManagedLocal()
+        local node = replicatedStorage
+        for _, name in {'rbxts_include', 'node_modules', '@rbxts', 'net', 'out', '_NetManaged'} do
+            node = node:FindFirstChild(name)
+            if not node then return nil end
+        end
+        return node
+    end
+    local function ensureBeePickupRemote()
+        local net = getNetManagedLocal()
+        if not net then return false end
+        local current = remotes.BeePickup
+        if current and current ~= '' and net:FindFirstChild(current) then
+            remoteMissingNotified = false
+            return true
+        end
+        if net:FindFirstChild(BEE_PICKUP_REMOTE) then
+            remotes.BeePickup = BEE_PICKUP_REMOTE
+            remoteMissingNotified = false
+            return true
+        end
+        return false
+    end
+    task.spawn(function()
+        local tries = 0
+        while shared.vape == vape and tries < 120 do
+            if ensureBeePickupRemote() then break end
+            tries += 1
+            task.wait(0.5)
+        end
+    end)
 
     local function sendNotification(count)
         notif("Bee ESP", string.format("%d bees spawned", count), 3)
@@ -22942,12 +22984,13 @@ run(function()
     end
 
     local function AddedBee(v)
+        if not ESPToggle or not ESPToggle.Enabled or not BeesESP or not BeesESP.Enabled then return end
         if BeesReference[v] then return end
         local model = v.Parent
         if model and not isRealBee(model) then
             return
         end
-        
+
         local billboard = Instance.new('BillboardGui')
         billboard.Parent = BeesFolder
         billboard.Name = 'bee'
@@ -22956,10 +22999,10 @@ run(function()
         billboard.AlwaysOnTop = true
         billboard.ClipsDescendants = false
         billboard.Adornee = v
-        
+
         local blur = addBlur(billboard)
         blur.Visible = BeesBackground.Enabled
-        
+
         local image = Instance.new('ImageLabel')
         image.Size = UDim2.fromOffset(36, 36)
         image.Position = UDim2.fromScale(0.5, 0.5)
@@ -22969,13 +23012,13 @@ run(function()
         image.BorderSizePixel = 0
         image.Image = getBeeIcon()
         image.Parent = billboard
-        
+
         local uicorner = Instance.new('UICorner')
         uicorner.CornerRadius = UDim.new(0, 4)
         uicorner.Parent = image
-        
+
         BeesReference[v] = billboard
-        
+
         if BeesNotify.Enabled then
             table.insert(spawnQueue, {item = 'bee', time = tick()})
             processSpawnQueue()
@@ -22994,39 +23037,40 @@ run(function()
         local placedBy = beehive:GetAttribute("PlacedByUserId")
         return placedBy and placedBy == lplr.UserId
     end
-    
+
     local function getBeehiveOwnerName(beehive)
         if not beehive then return "Unknown" end
         local placedBy = beehive:GetAttribute("PlacedByUserId")
         if not placedBy then return "Unknown" end
-        
-        local player = game.Players:GetPlayerByUserId(placedBy)
+
+        local player = playersService:GetPlayerByUserId(placedBy)
         if player then
             return player.Name
         end
-        
+
         return "Player"
     end
 
     local function AddedBeehive(beehive)
+        if not ESPToggle or not ESPToggle.Enabled or not BeehiveESP or not BeehiveESP.Enabled then return end
         local isOwn = isMyBeehive(beehive)
-        
-        if not isOwn and not (ShowOtherBeehives and ShowOtherBeehives.Enabled) then 
-            return 
+
+        if not isOwn and not (ShowOtherBeehives and ShowOtherBeehives.Enabled) then
+            return
         end
-        
+
         if BeehiveReference[beehive] then return end
-        
+
         local level = beehive:GetAttribute("Level") or 0
         local isMaxed = level >= maxHiveLevel() and isOwn
-        
+
         if isMaxed and isOwn then
             maxedBeehives[beehive] = true
         end
-        
+
         local ownerName = isOwn and nil or getBeehiveOwnerName(beehive)
         local hasOwnerName = ownerName ~= nil
-        
+
         local billboard = Instance.new('BillboardGui')
         billboard.Parent = BeehiveFolder
         billboard.Name = 'beehive-esp'
@@ -23035,21 +23079,21 @@ run(function()
         billboard.AlwaysOnTop = true
         billboard.ClipsDescendants = false
         billboard.Adornee = beehive
-        
+
         local blur = addBlur(billboard)
         blur.Visible = BeehiveBackground.Enabled
-        
+
         local frame = Instance.new('Frame')
         frame.Size = UDim2.fromScale(1, 1)
         frame.BackgroundColor3 = isMaxed and Color3.fromRGB(255, 50, 50) or Color3.fromHSV(BeehiveColor.Hue, BeehiveColor.Sat, BeehiveColor.Value)
         frame.BackgroundTransparency = 1 - (BeehiveBackground.Enabled and (isMaxed and 0.5 or BeehiveColor.Opacity) or 0)
         frame.BorderSizePixel = 0
         frame.Parent = billboard
-        
+
         local uicorner = Instance.new('UICorner')
         uicorner.CornerRadius = UDim.new(0, 6)
         uicorner.Parent = frame
-        
+
         if hasOwnerName then
             local nameLabel = Instance.new('TextLabel')
             nameLabel.Name = 'OwnerName'
@@ -23064,16 +23108,16 @@ run(function()
             nameLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
             nameLabel.Parent = billboard
         end
-        
+
         local homeImage = Instance.new('ImageLabel')
-		homeImage.Size = UDim2.fromOffset(20, 20)
-		homeImage.Position = UDim2.new(0, 5, 0.5, 0)
-		homeImage.AnchorPoint = Vector2.new(0, 0.5)
-		homeImage.BackgroundTransparency = 1
-		homeImage.BorderSizePixel = 0
-		homeImage.Image = bedwars.getIcon({itemType = 'beehive'}, true)
-		homeImage.Parent = frame
-        
+        homeImage.Size = UDim2.fromOffset(20, 20)
+        homeImage.Position = UDim2.new(0, 5, 0.5, 0)
+        homeImage.AnchorPoint = Vector2.new(0, 0.5)
+        homeImage.BackgroundTransparency = 1
+        homeImage.BorderSizePixel = 0
+        homeImage.Image = bedwars.getIcon({itemType = 'beehive'}, true)
+        homeImage.Parent = frame
+
         local beeImage = Instance.new('ImageLabel')
         beeImage.Size = UDim2.fromOffset(18, 18)
         beeImage.Position = UDim2.new(0.5, -5, 0.5, 0)
@@ -23081,20 +23125,20 @@ run(function()
         beeImage.BackgroundTransparency = 1
         beeImage.Image = getBeeIcon()
         beeImage.Parent = frame
-        
+
         local levelLabel = Instance.new('TextLabel')
         levelLabel.Name = 'Level'
         levelLabel.Size = UDim2.new(0, 25, 1, 0)
         levelLabel.Position = UDim2.new(1, -30, 0, 0)
         levelLabel.BackgroundTransparency = 1
         levelLabel.Text = tostring(level)
-        levelLabel.TextColor3 = isMaxed and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(255, 255, 255)
+        levelLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
         levelLabel.TextSize = 16
         levelLabel.Font = Enum.Font.GothamBold
         levelLabel.TextStrokeTransparency = 0.5
         levelLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
         levelLabel.Parent = frame
-        
+
         if isMaxed and isOwn then
             local maxText = Instance.new('TextLabel')
             maxText.Name = 'MaxText'
@@ -23109,7 +23153,7 @@ run(function()
             maxText.TextStrokeColor3 = Color3.new(0, 0, 0)
             maxText.Parent = billboard
         end
-        
+
         BeehiveReference[beehive] = {
             billboard = billboard,
             levelLabel = levelLabel,
@@ -23117,19 +23161,19 @@ run(function()
             isMaxed = isMaxed,
             isOwn = isOwn
         }
-        
+
         local function updateLevel()
             local level = beehive:GetAttribute("Level") or 0
             local isMaxed = level >= maxHiveLevel() and isOwn
-            
+
             if isMaxed and isOwn then
                 maxedBeehives[beehive] = true
-                
+
                 if not maxedNotificationSent[beehive] then
                     notif("Bee Keeper", "beehive is full (max)", 3)
                     maxedNotificationSent[beehive] = true
                 end
-                
+
                 if BeehiveReference[beehive] and BeehiveReference[beehive].billboard then
                     local maxText = BeehiveReference[beehive].billboard:FindFirstChild("MaxText")
                     if not maxText then
@@ -23146,7 +23190,7 @@ run(function()
                         maxText.TextStrokeColor3 = Color3.new(0, 0, 0)
                         maxText.Parent = BeehiveReference[beehive].billboard
                     end
-                    
+
                     local frame = BeehiveReference[beehive].billboard:FindFirstChild("Frame")
                     if frame then
                         frame.BackgroundColor3 = Color3.fromRGB(255, 50, 50)
@@ -23158,13 +23202,13 @@ run(function()
                     maxedBeehives[beehive] = nil
                     maxedNotificationSent[beehive] = nil
                 end
-                
+
                 if BeehiveReference[beehive] and BeehiveReference[beehive].billboard then
                     local maxText = BeehiveReference[beehive].billboard:FindFirstChild("MaxText")
                     if maxText then
                         maxText:Destroy()
                     end
-                    
+
                     local frame = BeehiveReference[beehive].billboard:FindFirstChild("Frame")
                     if frame then
                         frame.BackgroundColor3 = Color3.fromHSV(BeehiveColor.Hue, BeehiveColor.Sat, BeehiveColor.Value)
@@ -23172,18 +23216,18 @@ run(function()
                     end
                 end
             end
-            
+
             if BeehiveReference[beehive] and BeehiveReference[beehive].levelLabel then
                 BeehiveReference[beehive].levelLabel.Text = tostring(level)
             end
-            
+
             if BeehiveReference[beehive] then
                 BeehiveReference[beehive].isMaxed = isMaxed
             end
         end
-        
+
         updateLevel()
-        
+
         if isOwn then
             Beekeeper:Clean(beehive:GetAttributeChangedSignal("Level"):Connect(updateLevel))
         else
@@ -23195,7 +23239,6 @@ run(function()
             end))
         end
     end
-
 
     local function RemovedBeehive(beehive)
         if BeehiveReference[beehive] then
@@ -23221,6 +23264,8 @@ run(function()
         return beeId ~= nil and beeId > -1
     end
 
+    -- signals are hooked once per module lifetime; sweeps re-add billboards on every
+    -- ESP re-enable instead of stacking duplicate connections (original leaked here)
     local function setupBeesESP()
         for _, tagName in {'bee', 'MeadowBee', 'ChromaBee'} do
             for _, v in collectionService:GetTagged(tagName) do
@@ -23231,20 +23276,22 @@ run(function()
                 end
             end
 
-            Beekeeper:Clean(collectionService:GetInstanceAddedSignal(tagName):Connect(function(v)
-                if v:IsA("Model") and v.PrimaryPart then
-                    task.wait(0.1)
-                    if isRealBee(v) then
-                        AddedBee(v.PrimaryPart)
+            if not beesEspHooked[tagName] then
+                beesEspHooked[tagName] = true
+                Beekeeper:Clean(collectionService:GetInstanceAddedSignal(tagName):Connect(function(v)
+                    if v:IsA("Model") and v.PrimaryPart then
+                        task.wait(0.1)
+                        if isRealBee(v) then
+                            AddedBee(v.PrimaryPart)
+                        end
                     end
-                end
-            end))
-
-            Beekeeper:Clean(collectionService:GetInstanceRemovedSignal(tagName):Connect(function(v)
-                if v.PrimaryPart then
-                    RemovedBee(v.PrimaryPart)
-                end
-            end))
+                end))
+                Beekeeper:Clean(collectionService:GetInstanceRemovedSignal(tagName):Connect(function(v)
+                    if v.PrimaryPart then
+                        RemovedBee(v.PrimaryPart)
+                    end
+                end))
+            end
         end
     end
 
@@ -23253,14 +23300,16 @@ run(function()
             AddedBeehive(beehive)
         end
 
-        Beekeeper:Clean(collectionService:GetInstanceAddedSignal('beehive'):Connect(function(beehive)
-            task.wait(0.1)
-            AddedBeehive(beehive)
-        end))
-
-        Beekeeper:Clean(collectionService:GetInstanceRemovedSignal('beehive'):Connect(function(beehive)
-            RemovedBeehive(beehive)
-        end))
+        if not beehiveEspHooked then
+            beehiveEspHooked = true
+            Beekeeper:Clean(collectionService:GetInstanceAddedSignal('beehive'):Connect(function(beehive)
+                task.wait(0.1)
+                AddedBeehive(beehive)
+            end))
+            Beekeeper:Clean(collectionService:GetInstanceRemovedSignal('beehive'):Connect(function(beehive)
+                RemovedBeehive(beehive)
+            end))
+        end
     end
 
     local function isHoldingBeeNet()
@@ -23274,100 +23323,184 @@ run(function()
             or name == 'beekeeper_meadow_bee_net'
     end
 
-	local function kitCollection(id, func, range, specific)
-		repeat
-			if entitylib.isAlive then
-				local objs = type(id) == 'table' and id or collection(id, Beekeeper)
-				local localPosition = entitylib.character.RootPart.Position
-				for _, v in objs do
-					if not Beekeeper.Enabled then break end
-					local part = not v:IsA('Model') and v or v.PrimaryPart
-					if part and (part.Position - localPosition).Magnitude <= range then
-						local success, err = pcall(func, v)
-						task.wait(0.02)
-					end
-				end
-			end
-			task.wait(0.05)
-		until not Beekeeper.Enabled
-	end
+    local function getBeeRoot(v)
+        if not v then return nil end
+        if v:IsA('BasePart') then return v end
+        return v.PrimaryPart or v:FindFirstChild('Root') or v:FindFirstChildWhichIsA('BasePart', true)
+    end
+
+    -- vanilla pickup path in the 12-26 build: bee Root carries a "Pick Up"
+    -- ProximityPrompt (HoldDuration 0.1, MaxActivationDistance 10) that is only
+    -- Enabled while the bee net is held (BeeNetController.onEnable). Firing it is
+    -- what a real client does, so server-side validation always sees a legal pick.
+    local function fireBeePrompt(bee)
+        local root = getBeeRoot(bee)
+        if not root then return false end
+        local prompt = root:FindFirstChildOfClass('ProximityPrompt') or bee:FindFirstChildOfClass('ProximityPrompt')
+        if not prompt or not prompt.Enabled then return false end
+        local ok = pcall(function()
+            if fireproximityprompt then
+                fireproximityprompt(prompt)
+            else
+                local hold = prompt.HoldDuration
+                prompt:InputHoldBegin()
+                task.wait(math.max(hold, 0.05))
+                prompt:InputHoldEnd()
+            end
+        end)
+        return ok
+    end
+
+    local function collectBee(v)
+        if not isRealBee(v) then return end
+        if LimitToNet.Enabled and not isHoldingBeeNet() then return end
+        local beeId = getBeeId(v)
+        if not beeId or beeId < 0 then return end
+
+        if isHoldingBeeNet() and fireBeePrompt(v) then return end
+
+        if not remotes.BeePickup or remotes.BeePickup == '' then
+            if not remoteMissingNotified then
+                remoteMissingNotified = true
+                notif('aerov4', 'couldnt resolve PickUpBee remote - auto collect paused', 8, 'alert')
+            end
+            return
+        end
+
+        pcall(function()
+            bedwars.Client:Get(remotes.BeePickup):SendToServer({beeId = beeId})
+        end)
+    end
+
+    local function getCollection(tagName)
+        local entry = beeCollections[tagName]
+        if not entry then
+            entry = {collection(tagName, Beekeeper)}
+            beeCollections[tagName] = entry
+        end
+        return entry[1]
+    end
 
     local collectionThreads = {}
 
+    local function anyCollectionThreadAlive()
+        for _, thread in collectionThreads do
+            if coroutine.status(thread) ~= 'dead' then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- FIX: collection() is built once per tag instead of every 50ms iteration
+    -- (original leaked 2 CollectionService connections per tag per tick), the loop
+    -- now honors the Auto Collect toggle live, and re-enabling can no longer stack
+    -- duplicate threads. Range is read live from the slider.
     local function startCollection()
+        if anyCollectionThreadAlive() then return end
+        table.clear(collectionThreads)
         collectionRunning = true
         for _, tagName in {'bee', 'MeadowBee', 'ChromaBee'} do
+            local objs = getCollection(tagName)
             local thread = task.spawn(function()
-                kitCollection(tagName, function(v)
-                    if not isRealBee(v) then return end
-                    if LimitToNet.Enabled and not isHoldingBeeNet() then return end
-                    bedwars.Client:Get(remotes.BeePickup):SendToServer({beeId = getBeeId(v)})
-                end, RangeSlider.Value, false)
+                while Beekeeper.Enabled and CollectionToggle.Enabled do
+                    if entitylib.isAlive then
+                        local localPosition = entitylib.character.RootPart.Position
+                        local range = RangeSlider.Value
+                        for _, v in objs do
+                            if not (Beekeeper.Enabled and CollectionToggle.Enabled) then break end
+                            local part = getBeeRoot(v)
+                            if part and part.Parent and (part.Position - localPosition).Magnitude <= range then
+                                collectBee(v)
+                                task.wait(0.02)
+                            end
+                        end
+                    end
+                    task.wait(0.05)
+                end
             end)
             table.insert(collectionThreads, thread)
         end
         Beekeeper:Clean(function()
             for _, thread in collectionThreads do
-                task.cancel(thread)
+                pcall(task.cancel, thread)
             end
             table.clear(collectionThreads)
+            collectionRunning = false
         end)
     end
 
+    local function getHivePosition(beehive)
+        if not beehive then return nil end
+        if beehive:IsA('BasePart') then return beehive.Position end
+        local ok, pivot = pcall(function()
+            return beehive:GetPivot()
+        end)
+        if ok and pivot then return pivot.Position end
+        local primary = beehive.PrimaryPart or beehive:FindFirstChildWhichIsA('BasePart', true)
+        return primary and primary.Position or nil
+    end
+
+    -- deposit path unchanged in the 12-26 build: BeeHandController enables the hive
+    -- ProximityPrompt while holding the 'bee' item; hive keeps 'beehive' tag with
+    -- PlacedByUserId + Level attributes (verified in beehive-controller.lua dump).
     local function startDeposit()
+        if depositRunning then return end
         depositRunning = true
         task.spawn(function()
             while depositRunning and Beekeeper.Enabled and AutoDeposit.Enabled do
-                if not entitylib.isAlive then 
-                    task.wait(0.1) 
-                    continue 
+                if not entitylib.isAlive then
+                    task.wait(0.1)
+                    continue
                 end
-                
+
                 local currentTool = store.hand and store.hand.tool
                 if not currentTool or currentTool.Name ~= 'bee' then
                     task.wait(0.1)
                     continue
                 end
-                
+
                 local localPosition = entitylib.character.RootPart.Position
                 local range = DepositRange.Value
                 local depositedThisCycle = false
-                
+
                 local availableBeehives = {}
                 for _, beehive in collectionService:GetTagged('beehive') do
                     if isMyBeehive(beehive) and not maxedBeehives[beehive] then
-                        local beehivePos = beehive.Position
-                        local distance = (localPosition - beehivePos).Magnitude
-                        
-                        if distance <= range then
-                            table.insert(availableBeehives, {
-                                beehive = beehive,
-                                distance = distance
-                            })
+                        local beehivePos = getHivePosition(beehive)
+                        if beehivePos then
+                            local distance = (localPosition - beehivePos).Magnitude
+
+                            if distance <= range then
+                                table.insert(availableBeehives, {
+                                    beehive = beehive,
+                                    distance = distance
+                                })
+                            end
                         end
                     end
                 end
-                
+
                 table.sort(availableBeehives, function(a, b)
                     return a.distance < b.distance
                 end)
-                
+
                 for _, beehiveData in ipairs(availableBeehives) do
-                    if not depositRunning or not Beekeeper.Enabled or not AutoDeposit.Enabled then 
-                        break 
+                    if not (depositRunning and Beekeeper.Enabled and AutoDeposit.Enabled) then
+                        break
                     end
                     local beehive = beehiveData.beehive
                     if maxedBeehives[beehive] then
                         continue
                     end
-                    
+
                     local prompt = beehive:FindFirstChildOfClass("ProximityPrompt")
-                    
+
                     if prompt and prompt.Enabled then
                         if DepositDelay.Enabled and DepositDelaySlider.Value > 0 then
                             local originalDuration = prompt.HoldDuration
                             prompt.HoldDuration = DepositDelaySlider.Value
-                            
+
                             if fireproximityprompt then
                                 fireproximityprompt(prompt)
                             else
@@ -23375,7 +23508,7 @@ run(function()
                                 task.wait(DepositDelaySlider.Value)
                                 prompt:InputHoldEnd()
                             end
-                            
+
                             task.wait(DepositDelaySlider.Value + 0.1)
                             prompt.HoldDuration = originalDuration
                         else
@@ -23387,12 +23520,12 @@ run(function()
                             end
                             task.wait(0.1)
                         end
-                        
+
                         depositedThisCycle = true
-                        break 
+                        break
                     end
                 end
-                
+
                 if not depositedThisCycle and #availableBeehives > 0 then
                     local allMaxed = true
                     for _, beehiveData in ipairs(availableBeehives) do
@@ -23401,12 +23534,12 @@ run(function()
                             break
                         end
                     end
-                    
+
                     if allMaxed then
                         notif("Bee Keeper", "all nearby beehives are full", 3)
                     end
                 end
-                
+
                 task.wait(depositedThisCycle and 0.3 or 0.2)
             end
             depositRunning = false
@@ -23417,6 +23550,8 @@ run(function()
         Name = 'AutoBeekeeper',
         Function = function(callback)
             if callback then
+                ensureBeePickupRemote()
+
                 if ESPToggle.Enabled then
                     if BeesESP.Enabled then
                         setupBeesESP()
@@ -23425,22 +23560,22 @@ run(function()
                         setupBeehiveESP()
                     end
                 end
-                
+
                 if CollectionToggle.Enabled then
                     startCollection()
                 end
-                
+
                 if AutoDeposit.Enabled then
                     startDeposit()
                 end
-                
+
                 local _bkLastUpdate = 0
                 Beekeeper:Clean(runService.RenderStepped:Connect(function()
                     if not ESPToggle.Enabled then return end
                     local _now = tick()
                     if _now - _bkLastUpdate < 0.1 then return end
                     _bkLastUpdate = _now
-                    
+
                     for v, billboard in pairs(BeesReference) do
                         if not v or not v.Parent then
                             RemovedBee(v)
@@ -23455,7 +23590,7 @@ run(function()
 
                         billboard.Enabled = shouldShow
                     end
-                    
+
                     for beehive, ref in pairs(BeehiveReference) do
                         if not beehive or not beehive.Parent then
                             RemovedBeehive(beehive)
@@ -23482,10 +23617,11 @@ run(function()
                 table.clear(BeehiveReference)
                 table.clear(spawnQueue)
                 lastNotification = 0
+                remoteMissingNotified = false
             end
         end,
     })
-    
+
     CollectionToggle = Beekeeper:CreateToggle({
         Name = 'Auto Collect',
         Default = true,
@@ -23494,7 +23630,7 @@ run(function()
             if CollectionDelay and CollectionDelay.Object then CollectionDelay.Object.Visible = callback end
             if DelaySlider and DelaySlider.Object then DelaySlider.Object.Visible = (callback and CollectionDelay.Enabled) end
             if RangeSlider and RangeSlider.Object then RangeSlider.Object.Visible = callback end
-            
+
             if callback and Beekeeper.Enabled then
                 startCollection()
             else
@@ -23502,12 +23638,12 @@ run(function()
             end
         end
     })
-    
+
     LimitToNet = Beekeeper:CreateToggle({
         Name = 'Limit to Net',
         Default = false,
     })
-    
+
     CollectionDelay = Beekeeper:CreateToggle({
         Name = 'Collection Delay',
         Default = false,
@@ -23517,7 +23653,7 @@ run(function()
             end
         end
     })
-    
+
     DelaySlider = Beekeeper:CreateSlider({
         Name = 'Delay',
         Min = 0,
@@ -23526,63 +23662,63 @@ run(function()
         Decimal = 10,
         Suffix = 's',
     })
-    
+
     RangeSlider = Beekeeper:CreateSlider({
         Name = 'Range',
-        Min = 1, 
+        Min = 1,
         Max = 10,
         Default = 10,
         Decimal = 1,
         Suffix = ' studs',
     })
-    
+
     ESPToggle = Beekeeper:CreateToggle({
         Name = 'ESP',
         Default = true,
-		Function = function(callback)
-			if BeesESP and BeesESP.Object then BeesESP.Object.Visible = callback end
-			if BeehiveESP and BeehiveESP.Object then BeehiveESP.Object.Visible = callback end
-			if ESPLimitToNet and ESPLimitToNet.Object then ESPLimitToNet.Object.Visible = callback end
+        Function = function(callback)
+            if BeesESP and BeesESP.Object then BeesESP.Object.Visible = callback end
+            if BeehiveESP and BeehiveESP.Object then BeehiveESP.Object.Visible = callback end
+            if ESPLimitToNet and ESPLimitToNet.Object then ESPLimitToNet.Object.Visible = callback end
 
-			if not callback then
-				if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = false end
-				if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = false end
-				if BeesColor and BeesColor.Object then BeesColor.Object.Visible = false end
-				if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = false end
-				if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = false end
-				if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = false end
-			else
-				if BeesESP and BeesESP.Enabled then
-					if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = true end
-					if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = true end
-					if BeesColor and BeesColor.Object then BeesColor.Object.Visible = BeesBackground.Enabled end
-				end
-				if BeehiveESP and BeehiveESP.Enabled then
-					if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = true end
-					if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = true end
-					if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = BeehiveBackground.Enabled end
-				end
-			end
+            if not callback then
+                if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = false end
+                if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = false end
+                if BeesColor and BeesColor.Object then BeesColor.Object.Visible = false end
+                if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = false end
+                if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = false end
+                if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = false end
+            else
+                if BeesESP and BeesESP.Enabled then
+                    if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = true end
+                    if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = true end
+                    if BeesColor and BeesColor.Object then BeesColor.Object.Visible = BeesBackground.Enabled end
+                end
+                if BeehiveESP and BeehiveESP.Enabled then
+                    if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = true end
+                    if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = true end
+                    if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = BeehiveBackground.Enabled end
+                end
+            end
 
-			if Beekeeper.Enabled then
-				if callback then
-					if BeesESP.Enabled then setupBeesESP() end
-					if BeehiveESP.Enabled then setupBeehiveESP() end
-				else
-					BeesFolder:ClearAllChildren()
-					BeehiveFolder:ClearAllChildren()
-					table.clear(BeesReference)
-					table.clear(BeehiveReference)
-				end
-			end
-		end
+            if Beekeeper.Enabled then
+                if callback then
+                    if BeesESP.Enabled then setupBeesESP() end
+                    if BeehiveESP.Enabled then setupBeehiveESP() end
+                else
+                    BeesFolder:ClearAllChildren()
+                    BeehiveFolder:ClearAllChildren()
+                    table.clear(BeesReference)
+                    table.clear(BeehiveReference)
+                end
+            end
+        end
     })
-    
+
     ESPLimitToNet = Beekeeper:CreateToggle({
         Name = 'Limit to Net',
         Default = false,
     })
-    
+
     BeesESP = Beekeeper:CreateToggle({
         Name = 'Bees',
         Default = false,
@@ -23590,7 +23726,7 @@ run(function()
             if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = callback end
             if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = callback end
             if BeesColor and BeesColor.Object then BeesColor.Object.Visible = callback end
-            
+
             if Beekeeper.Enabled and ESPToggle.Enabled then
                 if callback then setupBeesESP() else
                     BeesFolder:ClearAllChildren()
@@ -23599,12 +23735,12 @@ run(function()
             end
         end
     })
-    
+
     BeesNotify = Beekeeper:CreateToggle({
         Name = 'Notify',
         Default = false,
     })
-    
+
     BeesBackground = Beekeeper:CreateToggle({
         Name = 'Background',
         Default = true,
@@ -23620,22 +23756,22 @@ run(function()
             end
         end
     })
-    
-	BeesColor = Beekeeper:CreateColorSlider({
-		Name = 'Background Color',
-		DefaultValue = 0,
-		DefaultOpacity = 0.5,
-		Function = function(hue, sat, val, opacity)
-			for _, v in BeesReference do
-				if v and v:FindFirstChild("ImageLabel") then
-					v.ImageLabel.BackgroundColor3 = Color3.fromHSV(hue, sat, val)
-					v.ImageLabel.BackgroundTransparency = 1 - opacity
-				end
-			end
-		end,
-		Darker = true
-	})
-    
+
+    BeesColor = Beekeeper:CreateColorSlider({
+        Name = 'Background Color',
+        DefaultValue = 0,
+        DefaultOpacity = 0.5,
+        Function = function(hue, sat, val, opacity)
+            for _, v in BeesReference do
+                if v and v:FindFirstChild("ImageLabel") then
+                    v.ImageLabel.BackgroundColor3 = Color3.fromHSV(hue, sat, val)
+                    v.ImageLabel.BackgroundTransparency = 1 - opacity
+                end
+            end
+        end,
+        Darker = true
+    })
+
     BeehiveESP = Beekeeper:CreateToggle({
         Name = 'Beehives',
         Default = false,
@@ -23643,7 +23779,7 @@ run(function()
             if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = callback end
             if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = callback end
             if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = callback end
-            
+
             if Beekeeper.Enabled and ESPToggle.Enabled then
                 if callback then setupBeehiveESP() else
                     BeehiveFolder:ClearAllChildren()
@@ -23652,7 +23788,7 @@ run(function()
             end
         end
     })
-    
+
     ShowOtherBeehives = Beekeeper:CreateToggle({
         Name = 'Show Others',
         Default = false,
@@ -23664,7 +23800,7 @@ run(function()
             end
         end
     })
-    
+
     BeehiveBackground = Beekeeper:CreateToggle({
         Name = 'Beehive Background',
         Default = true,
@@ -23687,7 +23823,7 @@ run(function()
             end
         end
     })
-    
+
     BeehiveColor = Beekeeper:CreateColorSlider({
         Name = 'Beehive Color',
         DefaultValue = 0,
@@ -23705,28 +23841,28 @@ run(function()
         end,
         Darker = true
     })
-    
+
     AutoDeposit = Beekeeper:CreateToggle({
         Name = 'Auto Deposit',
         Default = false,
-		Function = function(callback)
-			if DepositDelay and DepositDelay.Object then DepositDelay.Object.Visible = callback end
-			if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = (callback and DepositDelay.Enabled) end
-			if DepositRange and DepositRange.Object then DepositRange.Object.Visible = callback end
-			if HiveLimit and HiveLimit.Object then HiveLimit.Object.Visible = callback end
-			
-			if not callback then
-				if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = false end
-			end
+        Function = function(callback)
+            if DepositDelay and DepositDelay.Object then DepositDelay.Object.Visible = callback end
+            if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = (callback and DepositDelay.Enabled) end
+            if DepositRange and DepositRange.Object then DepositRange.Object.Visible = callback end
+            if HiveLimit and HiveLimit.Object then HiveLimit.Object.Visible = callback end
 
-			if callback and Beekeeper.Enabled then
-				startDeposit()
-			else
-				depositRunning = false
-			end
-		end
+            if not callback then
+                if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = false end
+            end
+
+            if callback and Beekeeper.Enabled then
+                startDeposit()
+            else
+                depositRunning = false
+            end
+        end
     })
-    
+
     DepositDelay = Beekeeper:CreateToggle({
         Name = 'Deposit Delay',
         Default = false,
@@ -23736,7 +23872,7 @@ run(function()
             end
         end
     })
-    
+
     DepositDelaySlider = Beekeeper:CreateSlider({
         Name = 'Deposit Delay',
         Min = 0,
@@ -23745,7 +23881,7 @@ run(function()
         Decimal = 10,
         Suffix = 's',
     })
-    
+
     DepositRange = Beekeeper:CreateSlider({
         Name = 'Deposit Range',
         Min = 1,
@@ -23754,7 +23890,7 @@ run(function()
         Decimal = 1,
         Suffix = ' studs',
     })
-    
+
     HiveLimit = Beekeeper:CreateSlider({
         Name = 'Hive Limit',
         Min = 1,
@@ -23767,35 +23903,35 @@ run(function()
             table.clear(maxedNotificationSent)
         end
     })
-	task.defer(function()
-		if HiveLimit and HiveLimit.Object then HiveLimit.Object.Visible = AutoDeposit.Enabled end
-		if DelaySlider and DelaySlider.Object then DelaySlider.Object.Visible = CollectionDelay.Enabled end
-		if not ESPToggle.Enabled or not BeesESP.Enabled then
-			if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = false end
-			if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = false end
-			if BeesColor and BeesColor.Object then BeesColor.Object.Visible = false end
-		else
-			if BeesColor and BeesColor.Object then BeesColor.Object.Visible = BeesBackground.Enabled end
-		end
+    task.defer(function()
+        if HiveLimit and HiveLimit.Object then HiveLimit.Object.Visible = AutoDeposit.Enabled end
+        if DelaySlider and DelaySlider.Object then DelaySlider.Object.Visible = CollectionDelay.Enabled end
+        if not ESPToggle.Enabled or not BeesESP.Enabled then
+            if BeesNotify and BeesNotify.Object then BeesNotify.Object.Visible = false end
+            if BeesBackground and BeesBackground.Object then BeesBackground.Object.Visible = false end
+            if BeesColor and BeesColor.Object then BeesColor.Object.Visible = false end
+        else
+            if BeesColor and BeesColor.Object then BeesColor.Object.Visible = BeesBackground.Enabled end
+        end
 
-		if not ESPToggle.Enabled or not BeehiveESP.Enabled then
-			if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = false end
-			if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = false end
-			if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = false end
-		else
-			if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = BeehiveBackground.Enabled end
-		end
+        if not ESPToggle.Enabled or not BeehiveESP.Enabled then
+            if ShowOtherBeehives and ShowOtherBeehives.Object then ShowOtherBeehives.Object.Visible = false end
+            if BeehiveBackground and BeehiveBackground.Object then BeehiveBackground.Object.Visible = false end
+            if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = false end
+        else
+            if BeehiveColor and BeehiveColor.Object then BeehiveColor.Object.Visible = BeehiveBackground.Enabled end
+        end
 
-		if AutoDeposit and not AutoDeposit.Enabled then
-			if DepositDelay and DepositDelay.Object then DepositDelay.Object.Visible = false end
-			if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = false end
-			if DepositRange and DepositRange.Object then DepositRange.Object.Visible = false end
-		end
+        if AutoDeposit and not AutoDeposit.Enabled then
+            if DepositDelay and DepositDelay.Object then DepositDelay.Object.Visible = false end
+            if DepositDelaySlider and DepositDelaySlider.Object then DepositDelaySlider.Object.Visible = false end
+            if DepositRange and DepositRange.Object then DepositRange.Object.Visible = false end
+        end
 
-		if DepositDelaySlider and DepositDelaySlider.Object then
-			DepositDelaySlider.Object.Visible = (AutoDeposit.Enabled and DepositDelay.Enabled)
-		end
-	end)
+        if DepositDelaySlider and DepositDelaySlider.Object then
+            DepositDelaySlider.Object.Visible = (AutoDeposit.Enabled and DepositDelay.Enabled)
+        end
+    end)
 end)
 
 run(function()
