@@ -1356,6 +1356,11 @@ run(function()
 	}
 
 	local preDumped = {
+		ConsumeItem = 'ConsumeItem',
+		WarlockTarget = 'WarlockLinkTarget',
+		BeePickup = 'PickUpBee',
+		ConsumeSoul = 'ConsumeGrimReaperSoul',
+		DropItem = 'DropItem',
 		AfkStatus = 'AfkInfo',
 		GuitarHeal = 'PlayGuitar',
 		PickupItem = 'PickupItemDrop',
@@ -22903,12 +22908,7 @@ run(function()
     local DepositDelaySlider
     local DepositRange
     local ESPLimitToNet
-    local collectionRunning = false
     local depositRunning = false
-    local beesEspHooked = {}
-    local beehiveEspHooked = false
-    local remoteMissingNotified = false
-    local beeCollections = {}
     local BeesFolder = Instance.new('Folder')
     BeesFolder.Parent = vape.gui
     local BeehiveFolder = Instance.new('Folder')
@@ -22918,44 +22918,6 @@ run(function()
     local lastNotification = 0
     local spawnQueue = {}
     local notificationCooldown = 1
-
-    -- FIX (12-26-2026 build): pickup remote renamed to PickUpBee.
-    -- VERIFIED: dump PlayerScripts/TS/controllers/game/items/bee-net/bee-net-controller.lua
-    --   default.Client:Get("PickUpBee"):SendToServer({ beeId = ... })
-    -- UNVERIFIED-CANDIDATE for builds newer than 12-26-2026: re-dump that file and
-    -- check the string inside default.Client:Get(...) if collection stops again.
-    local BEE_PICKUP_REMOTE = 'PickUpBee'
-    local function getNetManagedLocal()
-        local node = replicatedStorage
-        for _, name in {'rbxts_include', 'node_modules', '@rbxts', 'net', 'out', '_NetManaged'} do
-            node = node:FindFirstChild(name)
-            if not node then return nil end
-        end
-        return node
-    end
-    local function ensureBeePickupRemote()
-        local net = getNetManagedLocal()
-        if not net then return false end
-        local current = remotes.BeePickup
-        if current and current ~= '' and net:FindFirstChild(current) then
-            remoteMissingNotified = false
-            return true
-        end
-        if net:FindFirstChild(BEE_PICKUP_REMOTE) then
-            remotes.BeePickup = BEE_PICKUP_REMOTE
-            remoteMissingNotified = false
-            return true
-        end
-        return false
-    end
-    task.spawn(function()
-        local tries = 0
-        while shared.vape == vape and tries < 120 do
-            if ensureBeePickupRemote() then break end
-            tries += 1
-            task.wait(0.5)
-        end
-    end)
 
     local function sendNotification(count)
         notif("Bee ESP", string.format("%d bees spawned", count), 3)
@@ -22984,7 +22946,6 @@ run(function()
     end
 
     local function AddedBee(v)
-        if not ESPToggle or not ESPToggle.Enabled or not BeesESP or not BeesESP.Enabled then return end
         if BeesReference[v] then return end
         local model = v.Parent
         if model and not isRealBee(model) then
@@ -23052,7 +23013,6 @@ run(function()
     end
 
     local function AddedBeehive(beehive)
-        if not ESPToggle or not ESPToggle.Enabled or not BeehiveESP or not BeehiveESP.Enabled then return end
         local isOwn = isMyBeehive(beehive)
 
         if not isOwn and not (ShowOtherBeehives and ShowOtherBeehives.Enabled) then
@@ -23264,8 +23224,6 @@ run(function()
         return beeId ~= nil and beeId > -1
     end
 
-    -- signals are hooked once per module lifetime; sweeps re-add billboards on every
-    -- ESP re-enable instead of stacking duplicate connections (original leaked here)
     local function setupBeesESP()
         for _, tagName in {'bee', 'MeadowBee', 'ChromaBee'} do
             for _, v in collectionService:GetTagged(tagName) do
@@ -23276,22 +23234,20 @@ run(function()
                 end
             end
 
-            if not beesEspHooked[tagName] then
-                beesEspHooked[tagName] = true
-                Beekeeper:Clean(collectionService:GetInstanceAddedSignal(tagName):Connect(function(v)
-                    if v:IsA("Model") and v.PrimaryPart then
-                        task.wait(0.1)
-                        if isRealBee(v) then
-                            AddedBee(v.PrimaryPart)
-                        end
+            Beekeeper:Clean(collectionService:GetInstanceAddedSignal(tagName):Connect(function(v)
+                if v:IsA("Model") and v.PrimaryPart then
+                    task.wait(0.1)
+                    if isRealBee(v) then
+                        AddedBee(v.PrimaryPart)
                     end
-                end))
-                Beekeeper:Clean(collectionService:GetInstanceRemovedSignal(tagName):Connect(function(v)
-                    if v.PrimaryPart then
-                        RemovedBee(v.PrimaryPart)
-                    end
-                end))
-            end
+                end
+            end))
+
+            Beekeeper:Clean(collectionService:GetInstanceRemovedSignal(tagName):Connect(function(v)
+                if v.PrimaryPart then
+                    RemovedBee(v.PrimaryPart)
+                end
+            end))
         end
     end
 
@@ -23300,16 +23256,14 @@ run(function()
             AddedBeehive(beehive)
         end
 
-        if not beehiveEspHooked then
-            beehiveEspHooked = true
-            Beekeeper:Clean(collectionService:GetInstanceAddedSignal('beehive'):Connect(function(beehive)
-                task.wait(0.1)
-                AddedBeehive(beehive)
-            end))
-            Beekeeper:Clean(collectionService:GetInstanceRemovedSignal('beehive'):Connect(function(beehive)
-                RemovedBeehive(beehive)
-            end))
-        end
+        Beekeeper:Clean(collectionService:GetInstanceAddedSignal('beehive'):Connect(function(beehive)
+            task.wait(0.1)
+            AddedBeehive(beehive)
+        end))
+
+        Beekeeper:Clean(collectionService:GetInstanceRemovedSignal('beehive'):Connect(function(beehive)
+            RemovedBeehive(beehive)
+        end))
     end
 
     local function isHoldingBeeNet()
@@ -23323,141 +23277,74 @@ run(function()
             or name == 'beekeeper_meadow_bee_net'
     end
 
-    local function getBeeRoot(v)
-        if not v then return nil end
-        if v:IsA('BasePart') then return v end
-        return v.PrimaryPart or v:FindFirstChild('Root') or v:FindFirstChildWhichIsA('BasePart', true)
-    end
-
-    -- vanilla pickup path in the 12-26 build: bee Root carries a "Pick Up"
-    -- ProximityPrompt (HoldDuration 0.1, MaxActivationDistance 10) that is only
-    -- Enabled while the bee net is held (BeeNetController.onEnable). Firing it is
-    -- what a real client does, so server-side validation always sees a legal pick.
-    local function fireBeePrompt(bee)
-        local root = getBeeRoot(bee)
-        if not root then return false end
-        local prompt = root:FindFirstChildOfClass('ProximityPrompt') or bee:FindFirstChildOfClass('ProximityPrompt')
-        if not prompt or not prompt.Enabled then return false end
-        local ok = pcall(function()
-            if fireproximityprompt then
-                fireproximityprompt(prompt)
-            else
-                local hold = prompt.HoldDuration
-                prompt:InputHoldBegin()
-                task.wait(math.max(hold, 0.05))
-                prompt:InputHoldEnd()
+    local function kitCollection(id, func, range, specific)
+        local function step()
+            if entitylib.isAlive then
+                local objs = type(id) == 'table' and id or collection(id, Beekeeper)
+                local localPosition = entitylib.character.RootPart.Position
+                for _, v in objs do
+                    if not Beekeeper.Enabled then
+                        break
+                    end
+                    local part = not v:IsA('Model') and v or v.PrimaryPart
+                    if part and (part.Position - localPosition).Magnitude <= range then
+                        local success, err = pcall(func, v)
+                        if not success then
+                            warn('[aerov4] AutoBeekeeper collect error: ' .. tostring(err))
+                        end
+                        task.wait(0.02)
+                    end
+                end
             end
-        end)
-        return ok
-    end
-
-    local function collectBee(v)
-        if not isRealBee(v) then return end
-        if LimitToNet.Enabled and not isHoldingBeeNet() then return end
-        local beeId = getBeeId(v)
-        if not beeId or beeId < 0 then return end
-
-        if isHoldingBeeNet() and fireBeePrompt(v) then return end
-
-        if not remotes.BeePickup or remotes.BeePickup == '' then
-            if not remoteMissingNotified then
-                remoteMissingNotified = true
-                notif('aerov4', 'couldnt resolve PickUpBee remote - auto collect paused', 8, 'alert')
+            task.wait(0.05)
+        end
+        repeat
+            local ok, err = pcall(step)
+            if not ok then
+                warn('[aerov4] AutoBeekeeper collect loop error: ' .. tostring(err))
+                task.wait(1)
             end
-            return
-        end
-
-        pcall(function()
-            bedwars.Client:Get(remotes.BeePickup):SendToServer({beeId = beeId})
-        end)
-    end
-
-    local function getCollection(tagName)
-        local entry = beeCollections[tagName]
-        if not entry then
-            entry = {collection(tagName, Beekeeper)}
-            beeCollections[tagName] = entry
-        end
-        return entry[1]
+        until not Beekeeper.Enabled
     end
 
     local collectionThreads = {}
 
-    local function anyCollectionThreadAlive()
-        for _, thread in collectionThreads do
-            if coroutine.status(thread) ~= 'dead' then
-                return true
-            end
-        end
-        return false
-    end
-
-    -- FIX: collection() is built once per tag instead of every 50ms iteration
-    -- (original leaked 2 CollectionService connections per tag per tick), the loop
-    -- now honors the Auto Collect toggle live, and re-enabling can no longer stack
-    -- duplicate threads. Range is read live from the slider.
     local function startCollection()
-        if anyCollectionThreadAlive() then return end
-        table.clear(collectionThreads)
-        collectionRunning = true
         for _, tagName in {'bee', 'MeadowBee', 'ChromaBee'} do
-            local objs = getCollection(tagName)
             local thread = task.spawn(function()
-                while Beekeeper.Enabled and CollectionToggle.Enabled do
-                    if entitylib.isAlive then
-                        local localPosition = entitylib.character.RootPart.Position
-                        local range = RangeSlider.Value
-                        for _, v in objs do
-                            if not (Beekeeper.Enabled and CollectionToggle.Enabled) then break end
-                            local part = getBeeRoot(v)
-                            if part and part.Parent and (part.Position - localPosition).Magnitude <= range then
-                                collectBee(v)
-                                task.wait(0.02)
-                            end
-                        end
+                kitCollection(tagName, function(v)
+                    if not isRealBee(v) then
+                        return
                     end
-                    task.wait(0.05)
-                end
+                    if LimitToNet.Enabled and not isHoldingBeeNet() then
+                        return
+                    end
+                    bedwars.Client:Get(remotes.BeePickup):SendToServer({beeId = getBeeId(v)})
+                end, RangeSlider.Value, false)
             end)
             table.insert(collectionThreads, thread)
         end
         Beekeeper:Clean(function()
             for _, thread in collectionThreads do
-                pcall(task.cancel, thread)
+                task.cancel(thread)
             end
             table.clear(collectionThreads)
-            collectionRunning = false
         end)
     end
 
-    local function getHivePosition(beehive)
-        if not beehive then return nil end
-        if beehive:IsA('BasePart') then return beehive.Position end
-        local ok, pivot = pcall(function()
-            return beehive:GetPivot()
-        end)
-        if ok and pivot then return pivot.Position end
-        local primary = beehive.PrimaryPart or beehive:FindFirstChildWhichIsA('BasePart', true)
-        return primary and primary.Position or nil
-    end
-
-    -- deposit path unchanged in the 12-26 build: BeeHandController enables the hive
-    -- ProximityPrompt while holding the 'bee' item; hive keeps 'beehive' tag with
-    -- PlacedByUserId + Level attributes (verified in beehive-controller.lua dump).
     local function startDeposit()
-        if depositRunning then return end
         depositRunning = true
         task.spawn(function()
-            while depositRunning and Beekeeper.Enabled and AutoDeposit.Enabled do
+            local function step()
                 if not entitylib.isAlive then
                     task.wait(0.1)
-                    continue
+                    return
                 end
 
                 local currentTool = store.hand and store.hand.tool
                 if not currentTool or currentTool.Name ~= 'bee' then
                     task.wait(0.1)
-                    continue
+                    return
                 end
 
                 local localPosition = entitylib.character.RootPart.Position
@@ -23467,16 +23354,14 @@ run(function()
                 local availableBeehives = {}
                 for _, beehive in collectionService:GetTagged('beehive') do
                     if isMyBeehive(beehive) and not maxedBeehives[beehive] then
-                        local beehivePos = getHivePosition(beehive)
-                        if beehivePos then
-                            local distance = (localPosition - beehivePos).Magnitude
+                        local beehivePos = beehive.Position
+                        local distance = (localPosition - beehivePos).Magnitude
 
-                            if distance <= range then
-                                table.insert(availableBeehives, {
-                                    beehive = beehive,
-                                    distance = distance
-                                })
-                            end
+                        if distance <= range then
+                            table.insert(availableBeehives, {
+                                beehive = beehive,
+                                distance = distance,
+                            })
                         end
                     end
                 end
@@ -23542,6 +23427,13 @@ run(function()
 
                 task.wait(depositedThisCycle and 0.3 or 0.2)
             end
+            while depositRunning and Beekeeper.Enabled and AutoDeposit.Enabled do
+                local ok, err = pcall(step)
+                if not ok then
+                    warn('[aerov4] AutoBeekeeper deposit loop error: ' .. tostring(err))
+                    task.wait(1)
+                end
+            end
             depositRunning = false
         end)
     end
@@ -23550,8 +23442,6 @@ run(function()
         Name = 'AutoBeekeeper',
         Function = function(callback)
             if callback then
-                ensureBeePickupRemote()
-
                 if ESPToggle.Enabled then
                     if BeesESP.Enabled then
                         setupBeesESP()
@@ -23609,7 +23499,6 @@ run(function()
                     end
                 end))
             else
-                collectionRunning = false
                 depositRunning = false
                 BeesFolder:ClearAllChildren()
                 BeehiveFolder:ClearAllChildren()
@@ -23617,7 +23506,6 @@ run(function()
                 table.clear(BeehiveReference)
                 table.clear(spawnQueue)
                 lastNotification = 0
-                remoteMissingNotified = false
             end
         end,
     })
@@ -23633,8 +23521,6 @@ run(function()
 
             if callback and Beekeeper.Enabled then
                 startCollection()
-            else
-                collectionRunning = false
             end
         end
     })
