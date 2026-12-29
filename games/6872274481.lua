@@ -6267,6 +6267,95 @@ end)
 
 local Attacking
 run(function()
+	-- ==== AeroV4 shared/projectiles helpers (missing in HIYOKO — FastHits was silently erroring without these) ====
+	local getTargetGravity, getTargetVelocity, solveShot
+	do
+		function getTargetGravity(ent)
+			local char = ent.Character
+			local gravity = workspace.Gravity
+			local balloons = char and char:GetAttribute('InflatedBalloons')
+			if balloons and balloons > 0 then
+				gravity = balloonGravity(balloons, char)
+			end
+			if char and char.PrimaryPart and char.PrimaryPart:FindFirstChild('rbxassetid://8200754399') then
+				gravity = 6
+			end
+			if ent.Player and ent.Player:GetAttribute('IsOwlTarget') then
+				for _, owl in collectionService:GetTagged('Owl') do
+					if owl:GetAttribute('Target') == ent.Player.UserId and owl:GetAttribute('Status') == 2 then
+						gravity = 0
+						break
+					end
+				end
+			end
+			return gravity
+		end
+
+		function getTargetVelocity(ent, projType)
+			if projType == 'telepearl' then
+				return Vector3.zero
+			end
+			return ent.RootPart.AssemblyLinearVelocity or ent.RootPart.Velocity or Vector3.zero
+		end
+
+		function solveShot(shot, point)
+			local plr = shot.plr
+			local root = plr.RootPart
+			local airborne = shot.airborne
+			if airborne == nil then
+				airborne = (plr.Humanoid and plr.Humanoid.FloorMaterial == Enum.Material.Air) or math.abs(shot.velocity.Y) > 0.01
+			end
+			local jump = shot.jump
+			if jump == nil then
+				jump = plr.Jumping and 42.6 or nil
+			end
+			local c1, i1, f1 = prediction.SolveTrajectory(
+				shot.origin,
+				shot.speed,
+				shot.gravity,
+				point,
+				shot.velocity,
+				shot.playerGravity,
+				plr.HipHeight,
+				jump,
+				shot.rayCheck,
+				airborne,
+				root.Position,
+				root,
+				nil,
+				true,
+				shot.leadAlpha
+			)
+			if not c1 then
+				return nil
+			end
+			local s1 = prediction.GetSpawnPosition(shot.origin, c1, shot.rx, shot.ry, shot.rz)
+			local c2, i2, f2 = prediction.SolveTrajectory(
+				s1,
+				shot.speed,
+				shot.gravity,
+				point,
+				shot.velocity,
+				shot.playerGravity,
+				plr.HipHeight,
+				jump,
+				shot.rayCheck,
+				airborne,
+				root.Position,
+				root,
+				nil,
+				true,
+				shot.leadAlpha
+			)
+			if c2 and f2 then
+				c1, i1, f1 = shot.origin + (c2 - s1), i2, f2
+				s1 = prediction.GetSpawnPosition(shot.origin, c1, shot.rx, shot.ry, shot.rz)
+			end
+			return c1, f1, s1, i1
+		end
+	end
+
+	-- ==== AeroV4 killaura (modules/bedwars/match/combat/killaura.lua) ====
 	local Killaura
 	local Targets
 	local Sort
@@ -6285,8 +6374,15 @@ run(function()
 	local MouseOnly
 	local TargetFirst
 	local tierSorts = {}
-	local HitTiming, CustomHitReg, CustomHits
-	local FastHits, LegitSwitch, Arrows, Gloops, Fireballs, AutoCharge, ChargeRate
+	local CustomHitReg
+	local CustomHits
+	local FastHits
+	local LegitSwitch
+	local Arrows
+	local Gloops
+	local Fireballs
+	local AutoCharge
+	local ChargeRate
 	local AttackRemote
 	local attackRemoteAt = 0
 	local lastTargetTime = 0
@@ -6300,20 +6396,24 @@ run(function()
 	local WeaponSpacing = {
 		[0.21] = 0.229,
 		[0.25] = 0.249,
+		[0.28] = 0.278,
+		[0.32] = 0.316,
 		[0.35] = 0.345,
 		[0.4] = 0.341,
-		[0.6] = 0.63
+		[0.6] = 0.63,
 	}
 	local kaPeriod = HIT_PERIOD
 	local kaLastSrv = 0
 	local kaLastRealSend = 0
+	local kaSeq = 0
 	local kaPrevSend = 0
 	local kaFuryActive = false
 	local kaLastSwing = 0
 	local kaLastAutoSwing = 0
 	local oldSwingBuffer
 	local weaponCache = {}
-	local gatherCache, gatherAt = nil, 0
+	local gatherCache = nil
+	local gatherAt = 0
 	local _graceTarget = nil
 	local _graceUntil = 0
 	local _fastAcqTime = 0
@@ -6330,72 +6430,119 @@ run(function()
 		rej = {},
 		skip = {},
 		holdSince = nil,
-		glue = setmetatable({}, {__mode = 'k'}),
+		glue = setmetatable({}, { __mode = 'k' }),
 		acc = 0.9,
-		evGo = 0,
-		evSkip = 0,
 		busy = false,
 		busyAt = 0,
 		hold = 0.05,
 		lead = 0,
 		pinUntil = 0,
 		pinMiss = 0,
+		tripN = 0,
+		healNoteAt = 0,
 		peek = nil,
 		noPath = nil,
 		sw = {},
-		ray = RaycastParams.new()
+		pend = {},
+		pendN = 0,
+		probeAt = 0,
+		probeN = 0,
+		ray = RaycastParams.new(),
 	}
 	local idChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-	local kindRank = {gloop = 1, arrow = 2, ball = 3, kit = 4}
-
-	local function dgc(key)
-		local d = fast.dg
-		if d then d[key] = (d[key] or 0) + 1 end
-	end
+	local kindRank = { gloop = 1, arrow = 2, ball = 3, kit = 4 }
 
 	local hs = {
 		on = false,
 		wasDown = false,
-		deadFrom = math.huge,
-		deadTo = -math.huge,
 		plan = 0,
 		char = nil,
 		fr = 1 / 60,
 		frames = 17,
-		beta = 0.006,
-		betaP = 0,
-		dBase = nil,
-		dBaseAt = 0,
-		miss = 0.3,
+		lead = nil,
+		samples = {},
+		fly = {},
+		acc = nil,
+		seen = nil,
+		seenChar = nil,
+		fedAt = -1e9,
+		credit = 2,
+		miss = 0,
 		backupAt = 0,
 		pairNext = false,
-		pairWas = false,
-		pairN = 0,
-		backN = 0,
-		rescued = 0,
 		baseFrames = 0,
-		owd = {},
 		S = 0,
-		lastMatchAt = -1e9,
 		sends = {},
 		gaps = {},
-		rejN = 0,
 		rejRun = 0,
-		hitN = 0,
-		lateN = 0,
 		dMax = 0.16,
 		expireAfter = 0.55,
 		rtt = 0,
-		mode = 'F',
 		shots = {},
 		holdUntil = 0,
-		resid = {arrow = 0.013, ball = -0.04},
-		residDef = {arrow = 0.013, ball = -0.04},
+		resid = { arrow = 0.013, ball = -0.04 },
+		residDef = { arrow = 0.013, ball = -0.04 },
 		dLast = 0.02,
-		jit = 0,
-		betaMax = 0.035,
-		tr = nil
+		cid = 0,
+		feedCid = 0,
+		feedAt = -1e9,
+		feedSeen = {},
+		cidSends = 0,
+		viaOwn = false,
+		own = { char = nil, last = nil, acc = -1e9, n = 0, drop = 0, cids = {}, targets = 0 },
 	}
+
+	local furyObs = { hitChar = nil, hitLast = nil }
+	local furyLoop = { delays = {}, matchedFor = 0, dRef = 0.022, fallbackFor = 0 }
+
+	local function furyObserve()
+		local me = lplr.Character
+		if me and me.Parent then
+			local v = me:GetAttribute('LastSwordHitTime')
+			if type(v) == 'number' then
+				if furyObs.hitChar ~= me then
+					furyObs.hitChar, furyObs.hitLast = me, v
+				else
+					furyObs.hitLast = v
+				end
+			end
+		end
+	end
+
+	function furyLoop.ready(nowSrv)
+		local last = kaLastSrv
+		local since = nowSrv - last
+		if last <= 0 or since > 0.6 then
+			return true
+		end
+		local stamp = furyObs.hitLast
+		local arrival
+		if type(stamp) == 'number' and stamp >= last + 0.01 and stamp <= last + 0.35 then
+			arrival = stamp
+			if furyLoop.matchedFor ~= last then
+				furyLoop.matchedFor = last
+				local list = furyLoop.delays
+				list[#list + 1] = stamp - last
+				if #list > 24 then
+					table.remove(list, 1)
+				end
+				if #list >= 8 then
+					local sorted = table.clone(list)
+					table.sort(sorted)
+					furyLoop.dRef = math.clamp(sorted[math.max(1, math.floor(#sorted * 0.1))], 0.012, 0.045)
+				end
+			end
+		elseif since >= 0.3 then
+			arrival = last + 0.04
+			if furyLoop.fallbackFor ~= last then
+				furyLoop.fallbackFor = last
+			end
+		end
+		if since < 0.19 or not arrival then
+			return false
+		end
+		return nowSrv >= arrival + 0.2 + 0.006 - furyLoop.dRef
+	end
 
 	function hs.resume(frames, now)
 		if hs.baseFrames ~= frames then
@@ -6407,98 +6554,220 @@ run(function()
 		if not last or now - last.t > 1.5 then
 			hs.S = 0
 			hs.rejRun = 0
-			hs.lastMatchAt = -1e9
 			hs.holdUntil = 0
 			hs.backupAt = 0
 			table.clear(hs.sends)
 			table.clear(hs.shots)
+			table.clear(hs.fly)
 		end
 	end
 
-	function hs.owdAdd(v, now)
-		local o = hs.owd
-		o[#o + 1] = {t = now, v = v}
-		if #o > 9 then table.remove(o, 1) end
+	function hs.feedNote(now)
+		hs.feedSeen[hs.cid] = true
+		hs.feedCid = hs.cid
+		hs.feedAt = now
+		local old = hs.cid - 400
+		if old > 0 and hs.feedSeen[old] then
+			hs.feedSeen[old] = nil
+		end
 	end
 
-	function hs.dEst(now, rtt)
-		local o = hs.owd
-		while #o > 0 and now - o[1].t > 30 do table.remove(o, 1) end
-		local half = rtt / 2
-		local fallback = math.clamp(half - 0.002, 0.004, 0.25)
-		local gapT = math.clamp(now - hs.dBaseAt, 0, 1)
-		hs.dBaseAt = now
-		if hs.dBase == nil or gapT >= 1 then
-			hs.dBase = fallback
+	function hs.feedLive(now)
+		return hs.feedCid == hs.cid and now - hs.feedAt <= 6
+	end
+
+	function hs.estimate(now)
+		local samples = hs.samples
+		while #samples > 0 and (now - samples[1].t > 20 or #samples > 24) do
+			table.remove(samples, 1)
+		end
+		local fr = hs.fr
+		if #samples == 0 then
+			hs.lead = hs.lead or math.clamp(hs.rtt / 2 - fr * 0.5, 0.002, 0.5)
+			return hs.lead
+		end
+		local values = table.create(#samples)
+		for i, sample in samples do
+			values[i] = sample.v
+		end
+		table.sort(values)
+		local median = values[(#values + 1) // 2]
+		local fastest, slowest
+		local mean, count = 0, 0
+		for _, v in values do
+			if math.abs(v - median) <= fr * 1.25 then
+				fastest = fastest or v
+				slowest = v
+				mean += v
+				count += 1
+			end
+		end
+		mean /= count
+		local low, high = slowest - fr, fastest
+		local lead = hs.lead or (low + high) / 2
+		if high - low <= fr * 0.5 then
+			lead = (low + high) / 2
 		else
-			hs.dBase += (fallback - hs.dBase) * (1 - math.exp(-gapT / 6))
+			lead = math.clamp(lead, low + fr * 0.25, high - fr * 0.25)
 		end
-		if #o < 5 then return hs.dBase end
-		local vals = {}
-		for i, e in o do vals[i] = e.v end
-		table.sort(vals)
-		if #vals >= 5 then
-			local mean = 0
-			for _, v in vals do mean += v end
-			mean /= #vals
-			local var = 0
-			for _, v in vals do var += (v - mean) ^ 2 end
-			hs.jit = math.sqrt(var / #vals)
-		end
-		return hs.dBase
+		hs.lead = math.clamp(lead, 0.001, 0.6)
+		return hs.lead
 	end
 
-	function hs.onShot(t, kind, flight, rec)
+	function hs.sample(v, now)
+		local samples = hs.samples
+		samples[#samples + 1] = { t = now, v = v }
+		local n = #samples
+		if hs.lead and n > 3 then
+			local fr = hs.fr
+			local side = 0
+			local low, high = math.huge, -math.huge
+			for i = n - 2, n do
+				local offset = samples[i].v - hs.lead
+				side += offset > fr * 1.75 and 1 or (offset < -fr * 0.75 and -1 or 0)
+				low = math.min(low, samples[i].v)
+				high = math.max(high, samples[i].v)
+			end
+			if math.abs(side) == 3 and high - low <= fr * 1.5 then
+				for _ = 1, n - 3 do
+					table.remove(samples, 1)
+				end
+				hs.lead = (low + high - fr) / 2
+			end
+		end
+	end
+
+	function hs.processed(v, now)
+		local fly = hs.fly
+		local lead = hs.lead or hs.rtt / 2
+		local down = math.max(now - v, 0)
+		local index, best
+		for i, s in fly do
+			if s.t <= v + 0.002 then
+				local miss = math.abs(v - s.t - down)
+				if not best or miss < best then
+					index, best = i, miss
+				end
+			end
+		end
+		if not index then
+			return
+		end
+		for i = 1, index - 1 do
+			if fly[i].t <= v + 0.002 and math.abs(v - fly[i].t - down) <= best + 0.03 then
+				index = i
+				break
+			end
+		end
+		local send = fly[index]
+		for _ = 1, index do
+			table.remove(fly, 1)
+		end
+		hs.fedAt = now
+		local delta = v - send.t
+		if delta > 1.5 then
+			return
+		end
+		hs.sample(delta, now)
+		local period = hs.frames * hs.fr
+		local accepted = not hs.acc or v - hs.acc >= period - hs.fr * 0.5
+		if not send.extra then
+			local clean = accepted and (not hs.acc or v - hs.acc <= period + hs.fr * 0.5)
+			hs.miss = hs.miss * 0.9 + (clean and 0 or 0.1)
+		end
+		if accepted then
+			hs.acc = v
+		end
+	end
+
+	function hs.nextSlot(now)
+		local fr = hs.fr
+		local period = hs.frames * fr
+		local fly = hs.fly
+		local stale = hs.rtt + 0.3
+		while fly[1] and now - fly[1].t > stale do
+			table.remove(fly, 1)
+		end
+		local base = hs.acc
+		for _, s in fly do
+			if not base or s.slot >= base + period - fr * 0.5 then
+				base = s.slot
+			end
+		end
+		return base and base + period
+	end
+
+	function hs.track(t, extra)
+		local arrive = t + (hs.lead or hs.rtt / 2)
+		local slot = arrive + hs.fr * 0.5
+		if hs.acc then
+			slot = hs.acc + math.ceil((arrive - hs.acc) / hs.fr - 0.05) * hs.fr
+		end
+		local fly = hs.fly
+		fly[#fly + 1] = { t = t, slot = slot, extra = extra }
+		if #fly > 8 then
+			table.remove(fly, 1)
+		end
+	end
+
+	function hs.onShot(t, kind, flight)
 		local d = hs.dLast
 		local shots = hs.shots
 		for i = #shots, 1, -1 do
-			if t - shots[i].t > 4 then table.remove(shots, i) end
+			if t - shots[i].t > 4 then
+				table.remove(shots, i)
+			end
 		end
 		local fl = math.max(flight or 0, 0)
 		local exp = t + d + fl + hs.resid[kind]
-		shots[#shots + 1] = {t = t, kind = kind, exp = exp, flight = fl, done = false, rec = rec}
+		shots[#shots + 1] = { t = t, kind = kind, exp = exp, flight = fl, done = false }
 		local hold = exp + 0.15 - d
-		if hold > hs.holdUntil then hs.holdUntil = hold end
-		local tr = hs.tr
-		if tr and #tr < 9000 then
-			tr[#tr + 1] = {k = 'f', t = t, kind = kind, exp = exp}
+		if hold > hs.holdUntil then
+			hs.holdUntil = hold
 		end
 	end
 
 	function hs.shadowed(t)
 		for _, sh in hs.shots do
-			if t >= sh.t - 0.06 and t <= sh.exp + 0.25 then return true end
+			if t >= sh.t - 0.06 and t <= sh.exp + 0.25 then
+				return true
+			end
 		end
 		return false
 	end
 
-	function hs.onSend(t, aim, far)
-		hs.sends[#hs.sends + 1] = {t = t, aim = aim, done = false, hit = false, mode = hs.mode, pair = hs.pairNext, far = far}
-		if #hs.sends > 8 then table.remove(hs.sends, 1) end
-		if hs.pairNext then hs.pairN += 1 end
-		local tr = hs.tr
-		if tr and #tr < 9000 then
-			tr[#tr + 1] = {k = 's', t = t, aim = aim, mode = hs.mode, beta = hs.pairNext and hs.betaP or hs.beta, fr = hs.frames, rtt = hs.rtt, pair = hs.pairNext}
+	function hs.onSend(t, aim)
+		hs.cidSends += 1
+		hs.sends[#hs.sends + 1] =
+			{ t = t, aim = aim, done = false, cid = hs.cid }
+		if #hs.sends > 8 then
+			table.remove(hs.sends, 1)
 		end
+		hs.track(t, false)
 	end
 
 	function hs.onBackup(t)
 		local last = hs.sends[#hs.sends]
-		if not last or last.bt then return end
+		if not last or last.bt then
+			return
+		end
 		last.bt = t
-		hs.backN += 1
-		local tr = hs.tr
-		if tr and #tr < 9000 then tr[#tr + 1] = {k = 'b', t = t} end
+		hs.track(t, true)
 	end
 
-	function hs.onStamp(stamp, now, blocked)
-		local tr = hs.tr
+	function hs.onStamp(stamp, now, blocked, attr)
+		if not hs.viaOwn then
+			hs.feedNote(now)
+		end
 		local d = hs.dLast
-		local pm, pdev
+		local pm
+		local pdev
 		for _, sh in hs.shots do
 			if not sh.done then
 				local dev = math.abs(stamp - sh.exp)
-				if dev < 0.07 and (not pdev or dev < pdev) then pm, pdev = sh, dev end
+				if dev < 0.07 and (not pdev or dev < pdev) then
+					pm, pdev = sh, dev
+				end
 			end
 		end
 		if pm then
@@ -6506,7 +6775,9 @@ run(function()
 			for i = #hs.sends, 1, -1 do
 				local s = hs.sends[i]
 				local dt = stamp - s.t
-				if dt > hs.dMax then break end
+				if dt > hs.dMax then
+					break
+				end
 				if not s.done and dt >= 0.006 then
 					cand = s
 					break
@@ -6515,77 +6786,57 @@ run(function()
 			local mdev = cand and math.abs(stamp - cand.t - d) or 1
 			if pdev <= mdev then
 				pm.done = true
-				if pm.rec then
-					pm.rec.hit = true
-					pm.rec.hitErr = stamp - pm.exp
-				end
 				local def = hs.residDef[pm.kind]
 				local r = stamp - pm.t - d - pm.flight
 				hs.resid[pm.kind] = math.clamp(hs.resid[pm.kind] * 0.7 + r * 0.3, def - 0.06, def + 0.06)
 				local hold = stamp + 0.15 - d
 				for _, sh in hs.shots do
-					if not sh.done then hold = math.max(hold, sh.exp + 0.15 - d) end
+					if not sh.done then
+						hold = math.max(hold, sh.exp + 0.15 - d)
+					end
 				end
 				hs.holdUntil = hold
-				if tr and #tr < 9000 then tr[#tr + 1] = {k = 'p', t = stamp, kind = pm.kind, sent = pm.t} end
 				return
 			end
 		end
 		if stamp <= hs.S + 0.001 then
-			if tr and #tr < 9000 then tr[#tr + 1] = {k = 'x', t = stamp, why = 'old'} end
 			return
 		end
-		if hs.S > 0 and stamp - hs.S < 0.27 then
-			if tr and #tr < 9000 then tr[#tr + 1] = {k = 'x', t = stamp, why = 'gap'} end
+		if hs.S > 0 and stamp - hs.S < (hs.frames - 0.6) * hs.fr then
 			return
 		end
 		local match
 		for i = #hs.sends, 1, -1 do
 			local s = hs.sends[i]
 			local dt = stamp - s.t
-			if dt > hs.dMax then break end
+			if dt > hs.dMax then
+				break
+			end
 			if not s.done and dt >= 0.006 then
 				match = s
 				break
 			end
 		end
 		if not match then
-			if tr and #tr < 9000 then tr[#tr + 1] = {k = 'x', t = stamp, why = blocked and 'shot' or 'nomatch'} end
 			return
 		end
 		match.done = true
-		match.hit = true
 		hs.rejRun = 0
 		local sentAt = match.t
 		if match.bt and stamp - match.bt >= 0.006 and math.abs(stamp - match.bt - d) < math.abs(stamp - sentAt - d) then
 			sentAt = match.bt
-			hs.rescued += 1
 		end
-		hs.owdAdd(stamp - sentAt, now)
-		local kLog
+
 		if hs.S > 0 and match.aim and match.t - match.aim < 0.006 then
 			local k = math.floor((stamp - hs.S) / hs.fr + 0.5)
 			if k >= 12 and k <= 40 then
-				kLog = k
 				hs.gaps[#hs.gaps + 1] = k
-				if #hs.gaps > 24 then table.remove(hs.gaps, 1) end
-				if k > hs.frames then hs.lateN += 1 end
-				hs.miss = hs.miss * 0.9 + (k == hs.frames and 0 or 0.1)
-				if match.mode == 'S' and k == hs.frames + 1 then
-					local n17 = 0
-					for _, g in hs.gaps do
-						if g == hs.frames then n17 += 1 end
-					end
-					local clean = #hs.gaps >= 10 and math.clamp((n17 / #hs.gaps - 0.7) / 0.3, 0, 1) or 0
-					local step = 0.0002 + 0.0006 * math.max(0, 1 - hs.hitN / 40) + 0.0018 * clean
-					if match.pair then
-						hs.betaP = math.max(hs.betaP - step, -0.012)
-					else
-						hs.beta = math.max(hs.beta - step, hs.betaLo or 0.004)
-					end
+				if #hs.gaps > 24 then
+					table.remove(hs.gaps, 1)
 				end
 				if #hs.gaps >= 12 then
-					local low, lowN = 99, 0
+					local low = 99
+					local lowN = 0
 					for _, g in hs.gaps do
 						if g < low then
 							low, lowN = g, 1
@@ -6593,58 +6844,48 @@ run(function()
 							lowN += 1
 						end
 					end
-					if low < hs.frames and low >= 14 and lowN >= 2 then hs.frames = low end
-				end
-			end
-		end
-		if tr and #tr < 9000 then tr[#tr + 1] = {k = 'm', t = stamp, sent = sentAt, gap = kLog, seen = now} end
-		hs.S = stamp
-		hs.lastMatchAt = now
-		hs.hitN += 1
-	end
-
-	function hs.expire(now)
-		for _, sh in hs.shots do
-			if not sh.done and now > sh.exp + 0.3 + hs.rtt then sh.done = true end
-		end
-		for _, s in hs.sends do
-			if not s.done and now - s.t > hs.expireAfter then
-				s.done = true
-				hs.rejN += 1
-				hs.rejRun += 1
-				local tr = hs.tr
-				if tr and #tr < 9000 then tr[#tr + 1] = {k = 'r', t = s.t} end
-				local dying = s.t >= hs.deadFrom - 0.3 - hs.rtt * 0.5 and s.t <= hs.deadTo + 0.3
-				if s.mode == 'S' and s.aim and s.t - s.aim < 0.006 and now - hs.lastMatchAt < 1.5 and not hs.shadowed(s.t) and not dying and not s.far then
-					hs.miss = hs.miss * 0.9 + 0.1
-					if s.pair then
-						hs.betaP = math.min(hs.betaP + 0.0032 * math.clamp(hs.rtt / 0.09, 1, 3), hs.betaMax)
-					else
-						hs.beta = math.min(hs.beta + 0.0032 * math.clamp(hs.rtt / 0.09, 1, 3), hs.betaMax)
+					if low < hs.frames and low >= 14 and lowN >= 2 then
+						hs.frames = low
 					end
 				end
 			end
 		end
+		hs.S = stamp
 	end
 
-	function hs.aim(now, d)
+	function hs.expire(now)
+		for _, sh in hs.shots do
+			if not sh.done and now > sh.exp + 0.3 + hs.rtt then
+				sh.done = true
+			end
+		end
+		for _, s in hs.sends do
+			if not s.done and now - s.t > hs.expireAfter then
+				s.done = true
+				hs.rejRun += 1
+			end
+		end
+	end
+
+	function hs.aim(now)
 		local last = hs.sends[#hs.sends]
-		if not last then
-			hs.mode = 'F'
-			return now
-		end
 		local fr = hs.fr
-		local b = hs.pairNext and hs.betaP or hs.beta
+		local lead = hs.estimate(now)
+		local slot = hs.nextSlot(now)
 		local aim
-		if last.hit and hs.S >= last.t then
-			hs.mode = 'S'
-			aim = hs.S + hs.frames * fr - fr * 0.5 - d + b
+		if last and now - hs.fedAt > hs.rtt + 1.5 then
+			aim = last.t + (hs.frames + 0.5) * fr
+		elseif slot then
+			aim = slot - fr * 0.3 - lead
 		else
-			hs.mode = 'B'
-			aim = last.t + (hs.frames + 0.5) * fr + b
+			aim = now
 		end
-		if aim < last.t + 0.25 then aim = last.t + 0.25 end
-		if hs.holdUntil > aim and hs.holdUntil < aim + 0.6 then aim = hs.holdUntil end
+		if last then
+			aim = math.max(aim, last.t + 0.03)
+		end
+		if hs.holdUntil > aim and hs.holdUntil < aim + 0.6 then
+			aim = hs.holdUntil
+		end
 		return aim
 	end
 
@@ -6669,13 +6910,17 @@ run(function()
 
 	local function furyMultiplier()
 		local character = lplr.Character
-		if not character then return 1 end
+		if not character then
+			return 1
+		end
 		local active
 		if furyUtil.status and furyUtil.kind then
 			local ok, result = pcall(function()
 				return furyUtil.status:isActive(character, furyUtil.kind.FURY_POTION)
 			end)
-			if ok then active = result == true end
+			if ok then
+				active = result == true
+			end
 		end
 		if active == nil then
 			local expiry = character:GetAttribute('StatusEffect_fury_potion')
@@ -6685,7 +6930,9 @@ run(function()
 				active = expiry == true
 			end
 		end
-		if not active then return 1 end
+		if not active then
+			return 1
+		end
 		if type(furyUtil.mult) == 'number' and furyUtil.mult > 1 and furyUtil.mult < 2 then
 			return 2 - furyUtil.mult
 		end
@@ -6694,7 +6941,7 @@ run(function()
 
 	local liveSpeed
 	do
-		local steps = {[0] = 0.35, 0.32, 0.28, 0.25}
+		local steps = { [0] = 0.35, 0.32, 0.28, 0.25 }
 		local util
 		liveSpeed = function(sword, speed)
 			local name = sword and sword.tool and sword.tool.Name
@@ -6702,13 +6949,21 @@ run(function()
 				local ok, res = pcall(function()
 					return bedwars.ScissorSwordController.comboHandler:getAttackSpeedFromComboCount()
 				end)
-				if ok and type(res) == 'number' and res > 0 then return res end
+				if ok and type(res) == 'number' and res > 0 then
+					return res
+				end
 				return speed
 			end
-			if name ~= 'frosty_hammer' then return speed end
-			if lplr:GetAttribute('HammerHitCount') == 0 then return 1 end
+			if name ~= 'frosty_hammer' then
+				return speed
+			end
+			if lplr:GetAttribute('HammerHitCount') == 0 then
+				return 1
+			end
 			local level = lplr:GetAttribute('speed')
-			if type(level) ~= 'number' then level = 0 end
+			if type(level) ~= 'number' then
+				level = 0
+			end
 			if util == nil then
 				local ok, res = pcall(function()
 					return require(replicatedStorage.TS.games.bedwars.items['frosty-hammer']['frosty-hammer-util']).FrostyHammerUtil
@@ -6717,7 +6972,9 @@ run(function()
 			end
 			if util then
 				local ok, res = pcall(util.getAttackSpeed, level)
-				if ok and type(res) == 'number' then return res end
+				if ok and type(res) == 'number' then
+					return res
+				end
 			end
 			return steps[level] or steps[0]
 		end
@@ -6734,7 +6991,7 @@ run(function()
 			return 13.5 / 60
 		end
 		local base = speed == 0.3 and HIGH_SPACING or WeaponSpacing[speed] or speed + 0.03
-		local spacing = base * ((HitTiming and tonumber(HitTiming.Value) or 49.55) / 100)
+		local spacing = base * 0.4955
 		if spacing > 0.1834 then
 			spacing = base
 		end
@@ -6745,7 +7002,9 @@ run(function()
 	end
 
 	local function playSwingEffect(info)
-		if LegitAura and LegitAura.Enabled then return end
+		if LegitAura and LegitAura.Enabled then
+			return
+		end
 		local fury = furyMultiplier()
 		local swordMeta = type(info) == 'table' and type(info.sword) == 'table' and info.sword or nil
 		local effectSpeed = (swordMeta and swordMeta.respectAttackSpeedForEffects and swordMeta.attackSpeed or 0.11) * fury
@@ -6760,11 +7019,15 @@ run(function()
 	end
 
 	local function playFirstPersonSwing(info)
-		if LegitAura and LegitAura.Enabled then return end
+		if LegitAura and LegitAura.Enabled then
+			return
+		end
 		AnimDelay = tick() + 0.1111111111111111
 		pcall(function()
 			local view = bedwars.ViewmodelController
-			if not view:isVisible() then return end
+			if not view:isVisible() then
+				return
+			end
 			local meta = type(info) == 'table' and type(info.sword) == 'table' and info.sword or nil
 			local list = meta and meta.firstPersonSwingAnimations
 			local anim = bedwars.AnimationType.FP_SWING_SWORD
@@ -6777,8 +7040,12 @@ run(function()
 	end
 
 	local function swingVisual(info, held)
-		if Swing.Enabled or (fast.busy and LegitSwitch.Enabled) or AnimDelay >= tick() then return end
-		if held and not (store.hand and store.hand.tool == held) then return end
+		if Swing.Enabled or (fast.busy and LegitSwitch.Enabled) or AnimDelay >= tick() then
+			return
+		end
+		if held and not (store.hand and store.hand.tool == held) then
+			return
+		end
 		if fast.busy or os.clock() < (fast.hideUntil or 0) then
 			playFirstPersonSwing(info)
 			return
@@ -6790,15 +7057,23 @@ run(function()
 	end
 
 	local function shouldContinueSwinging()
-		if not ContinueSwinging or not ContinueSwinging.Enabled then return false end
-		if not ContinueSwingTime or lastTargetTime <= 0 then return false end
+		if not ContinueSwinging or not ContinueSwinging.Enabled then
+			return false
+		end
+		if not ContinueSwingTime or lastTargetTime <= 0 then
+			return false
+		end
 		return tick() - lastTargetTime <= ContinueSwingTime.Value
 	end
 
 	local function getAttackRemote()
-		if AttackRemote then return AttackRemote end
+		if AttackRemote then
+			return AttackRemote
+		end
 		local now = os.clock()
-		if now - attackRemoteAt < 1 then return nil end
+		if now - attackRemoteAt < 1 then
+			return nil
+		end
 		attackRemoteAt = now
 		pcall(function()
 			local names = getgenv().remotes or remotes
@@ -6807,29 +7082,33 @@ run(function()
 		return AttackRemote
 	end
 
-	local kaTokens, kaTokenAt, kaThrottled, kaNoSwing = 1, 0, 0, 0
+	local kaTokens = 1
+	local kaTokenAt = 0
 
-	local kaSendLog, kaSendHead, kaSendCount = {}, 1, 0
+	local kaBudget = getgenv().AeroKaBudget
+	if type(kaBudget) ~= 'table' or type(kaBudget.log) ~= 'table' then
+		kaBudget = { log = {}, head = 1, count = 0 }
+		getgenv().AeroKaBudget = kaBudget
+	end
 	local function budgetUsed(now)
-		while kaSendCount > 0 and now - kaSendLog[kaSendHead] > 60 do
-			kaSendLog[kaSendHead] = nil
-			kaSendHead += 1
-			kaSendCount -= 1
+		while kaBudget.count > 0 and now - kaBudget.log[kaBudget.head] > 60 do
+			kaBudget.log[kaBudget.head] = nil
+			kaBudget.head += 1
+			kaBudget.count -= 1
 		end
-		return kaSendCount
+		return kaBudget.count
 	end
 
 	local function budgetPush(now)
-		kaSendLog[kaSendHead + kaSendCount] = now
-		kaSendCount += 1
+		kaBudget.log[kaBudget.head + kaBudget.count] = now
+		kaBudget.count += 1
 	end
 
 	local function takeToken()
 		local now = os.clock()
-		kaTokens = math.min(kaTokens + (now - kaTokenAt) * 5, 1)
+		kaTokens = math.min(kaTokens + (now - kaTokenAt) * 5, 2)
 		kaTokenAt = now
 		if kaTokens < 1 or budgetUsed(now) >= 285 then
-			kaThrottled += 1
 			return false
 		end
 		kaTokens -= 1
@@ -6837,54 +7116,86 @@ run(function()
 		return true
 	end
 
-	local kaBackLog, kaBackHead, kaBackCount = {}, 1, 0
+	local kaBackLog = {}
+	local kaBackHead = 1
+	local kaBackCount = 0
+	local function budgetWorst(now)
+		budgetUsed(now)
+		local per = math.max((hs.frames or 17) * (hs.fr or 1 / 60), 0.15)
+		local rate = 1.03 / per
+		local log, head, count = kaBudget.log, kaBudget.head, kaBudget.count
+		local worst = math.max(rate * 60, count)
+		for i = 0, count - 1 do
+			local delta = log[head + i] + 60 - now
+			if delta > 0 then
+				local v = count - i - 1 + rate * delta
+				if v > worst then
+					worst = v
+				end
+			end
+		end
+		return worst
+	end
+
 	local function takeBackup()
 		local now = os.clock()
-		if budgetUsed(now) >= 240 then return false end
-		if kaPeriod < 0.1375 then
+		if budgetUsed(now) >= 270 or budgetWorst(now) + 1 > 282 then
+			return false
+		end
+		if kaPeriod < 0.1375 or hs.rtt >= 0.12 then
 			while kaBackCount > 0 and now - kaBackLog[kaBackHead] > 60 do
 				kaBackLog[kaBackHead] = nil
 				kaBackHead += 1
 				kaBackCount -= 1
 			end
-			if kaBackCount >= 275 - 30 / kaPeriod then return false end
+			if kaBackCount >= 275 - 30 / kaPeriod then
+				return false
+			end
 			kaBackLog[kaBackHead + kaBackCount] = now
 			kaBackCount += 1
 		end
 		budgetPush(now)
+		hs.credit = math.max(hs.credit - 1, 0)
 		return true
 	end
 
 	local function pairAllowed()
-		return budgetUsed(os.clock()) < 210
+		local now = os.clock()
+		return budgetUsed(now) < 268 and budgetWorst(now) + 2 <= 281
 	end
 
 	local function FireAttackRemote(weapon, entityInstance, selfPos, targetPos, reach)
 		local remote = getAttackRemote()
-		if not remote then return false end
+		if not remote then
+			return false
+		end
 		local delta = (targetPos - selfPos).Magnitude
-		if delta < 0.01 then return false end
+		if delta < 0.01 then
+			return false
+		end
 		local dir = CFrame.lookAt(selfPos, targetPos).LookVector
-		local pos = selfPos + dir * math.max(delta - ((reach or SERVER_REACH + 0.001) - 1), 0)
+		local pos = selfPos + dir * math.max(delta - ((reach or SERVER_REACH + 0.001) - 0.05), 0)
 		remote:FireServer({
 			weapon = weapon,
-			chargedAttack = {chargeRatio = 0},
+			chargedAttack = { chargeRatio = 0 },
 			entityInstance = entityInstance,
 			validate = {
 				raycast = {
-					cameraPosition = {value = pos},
-					cursorDirection = {value = dir}
+					cameraPosition = { value = pos },
+					cursorDirection = { value = dir },
 				},
-				targetPosition = {value = targetPos},
-				selfPosition = {value = pos}
-			}
+				targetPosition = { value = targetPos },
+				selfPosition = { value = pos },
+			},
 		})
 		return true
 	end
 
 	local function weaponInstance(tool)
 		local cached = weaponCache[tool.Name]
-		if cached and cached.Parent then return cached end
+		if cached and cached.Parent then
+			return cached
+		end
 		local found
 		pcall(function()
 			local inv = replicatedStorage:FindFirstChild('Inventories')
@@ -6899,9 +7210,19 @@ run(function()
 	end
 
 	local function isMeleeWeapon(toolName)
-		if not toolName then return false end
+		if not toolName then
+			return false
+		end
 		local lower = toolName:lower()
-		if lower:find('hammer') or lower:find('tinker') or lower:find('chainsaw') or lower:find('sword') or lower:find('blade') or lower:find('scythe') or lower:find('dagger') then
+		if
+			lower:find('hammer')
+			or lower:find('tinker')
+			or lower:find('chainsaw')
+			or lower:find('sword')
+			or lower:find('blade')
+			or lower:find('scythe')
+			or lower:find('dagger')
+		then
 			return true
 		end
 		local meta = bedwars.ItemMeta and bedwars.ItemMeta[toolName]
@@ -6913,41 +7234,67 @@ run(function()
 			return isFrozen(nil, FROZEN_THRESHOLD)
 		end,
 		['Sigrid'] = function()
-			return entitylib.isAlive
-				and lplr.Character
-				and lplr.Character:FindFirstChild('elk') ~= nil
-		end
+			return entitylib.isAlive and lplr.Character and lplr.Character:FindFirstChild('elk') ~= nil
+		end,
 	}
 
 	local function kitBlocked()
 		for _, check in kitChecks do
 			local ok, res = pcall(check)
-			if ok and res then return true end
+			if ok and res then
+				return true
+			end
 		end
 		return false
 	end
 
 	local function computeAttackData()
-		if not entitylib.isAlive then return false end
-		if MouseOnly and MouseOnly.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
+		if not entitylib.isAlive then
+			return false
+		end
+		if MouseOnly and MouseOnly.Enabled and not inputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+			return false
+		end
 		local casting = lplr:GetAttribute('IsCasting')
 		if casting ~= nil and casting ~= false and casting ~= 0 and casting ~= '' then
-			if casting == true then return false end
-			if type(casting) == 'number' and casting > workspace:GetServerTimeNow() then return false end
+			if casting == true then
+				return false
+			end
+			if type(casting) == 'number' and casting > workspace:GetServerTimeNow() then
+				return false
+			end
 		end
-		if bedwars.SwordController and bedwars.SwordController.disableSwingState then return false end
+		if bedwars.SwordController and bedwars.SwordController.disableSwingState then
+			return false
+		end
 		local stunned = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
-		if stunned and stunned > workspace:GetServerTimeNow() then return false end
-		if AttackCheck and AttackCheck.Enabled then
-			if kitBlocked() then return false end
-			if tick() - (store.silasAbilityTime or 0) < 2.2 then return false end
-			if tick() - (store.terraStompTime or 0) < 0.7 then return false end
-			if tick() - (store.terraKickTime or 0) < 0.5 then return false end
+		if stunned and stunned > workspace:GetServerTimeNow() then
+			return false
 		end
-		if ChatCheck and ChatCheck.Enabled and inputService:GetFocusedTextBox() then return false end
+		if AttackCheck and AttackCheck.Enabled then
+			if kitBlocked() then
+				return false
+			end
+			if tick() - (store.silasAbilityTime or 0) < 2.2 then
+				return false
+			end
+			if tick() - (store.terraStompTime or 0) < 0.7 then
+				return false
+			end
+			if tick() - (store.terraKickTime or 0) < 0.5 then
+				return false
+			end
+		end
+		if ChatCheck and ChatCheck.Enabled and inputService:GetFocusedTextBox() then
+			return false
+		end
 		if GUI and GUI.Enabled then
-			if bedwars.AppController:isLayerOpen(bedwars.UILayers.MAIN) then return false end
-			if vape.IsGuiOpen and vape:IsGuiOpen() then return false end
+			if bedwars.AppController:isLayerOpen(bedwars.UILayers.MAIN) then
+				return false
+			end
+			if vape.IsGuiOpen and vape:IsGuiOpen() then
+				return false
+			end
 		end
 		local sword = store.hand
 		if not sword or not sword.tool or not isMeleeWeapon(sword.tool.Name) then
@@ -6957,9 +7304,13 @@ run(function()
 				sword = nil
 			end
 		end
-		if not sword or not sword.tool then return false end
+		if not sword or not sword.tool then
+			return false
+		end
 		local meta = bedwars.ItemMeta[sword.tool.Name]
-		if not meta then return false end
+		if not meta then
+			return false
+		end
 		if Limit and Limit.Enabled then
 			if not isMeleeWeapon(sword.tool.Name) or (bedwars.DaoController and bedwars.DaoController.chargingMaid) then
 				return false
@@ -6969,9 +7320,10 @@ run(function()
 			local now = tick()
 			local lastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing
 			local recentManual = type(lastSwing) == 'number' and now - lastSwing <= 0.25
-			local recentAuto = (store.kaAutoSwingSerial or 0) > kaLastAutoSwing
-				and now - (store.kaAutoSwingAt or 0) <= 0.25
-			if not recentManual and not recentAuto then return false end
+			local recentAuto = (store.kaAutoSwingSerial or 0) > kaLastAutoSwing and now - (store.kaAutoSwingAt or 0) <= 0.25
+			if not recentManual and not recentAuto then
+				return false
+			end
 		end
 		return sword, meta
 	end
@@ -7019,19 +7371,29 @@ run(function()
 	end
 
 	local function withinAngle(v)
-		if not AngleSlider or AngleSlider.Value >= 360 then return true end
-		if not v or not v.RootPart then return false end
+		if not AngleSlider or AngleSlider.Value >= 360 then
+			return true
+		end
+		if not v or not v.RootPart then
+			return false
+		end
 		local root = entitylib.character and entitylib.character.RootPart
-		if not root then return true end
+		if not root then
+			return true
+		end
 		local flatLV = root.CFrame.LookVector * Vector3.new(1, 0, 1)
 		local facing = flatLV.Magnitude > 0.001 and flatLV.Unit or root.CFrame.RightVector
 		local flat = (v.RootPart.Position - root.Position) * Vector3.new(1, 0, 1)
-		if flat.Magnitude <= 1 then return true end
+		if flat.Magnitude <= 1 then
+			return true
+		end
 		return math.acos(math.clamp(facing:Dot(flat.Unit), -1, 1)) <= math.rad(AngleSlider.Value) / 2
 	end
 
 	local function preferAngle(list)
-		if not AngleSlider or AngleSlider.Value >= 360 then return list end
+		if not AngleSlider or AngleSlider.Value >= 360 then
+			return list
+		end
 		local inside = {}
 		for _, v in list do
 			if withinAngle(v) then
@@ -7041,17 +7403,33 @@ run(function()
 		return inside
 	end
 
+	local function inSight(v)
+		if not Targets.Walls.Enabled then
+			return true
+		end
+		local root = entitylib.character.RootPart
+		return not entitylib.Wallcheck(root.Position, v.RootPart.Position, true, v)
+	end
+
 	local function inReach(v)
 		local root = entitylib.character and entitylib.character.RootPart
-		if not root or not v or not v.RootPart then return false end
-		return (v.RootPart.Position - root.Position).Magnitude <= AttackRange.Value
+		if not root or not v or not v.RootPart then
+			return false
+		end
+		return (v.RootPart.Position - root.Position).Magnitude <= AttackRange.Value and inSight(v)
 	end
 
 	local function aliveTarget(v)
-		if not v or not v.RootPart then return false end
+		if not v or not v.RootPart then
+			return false
+		end
 		local char = v.Character
-		if not char or not char.Parent then return false end
-		if v.Health ~= nil and v.Health <= 0 then return false end
+		if not char or not char.Parent then
+			return false
+		end
+		if v.Health ~= nil and v.Health <= 0 then
+			return false
+		end
 		return true
 	end
 
@@ -7078,7 +7456,7 @@ run(function()
 		if first == 'sort method' then
 			return base
 		end
-		local key = first..'|'..tostring(Sort.Value)
+		local key = first .. '|' .. tostring(Sort.Value)
 		local cached = tierSorts[key]
 		if not cached then
 			local playersFirst = first == 'players first'
@@ -7103,7 +7481,7 @@ run(function()
 			Players = Targets.Players.Enabled,
 			NPCs = Targets.NPCs.Enabled,
 			Limit = 5,
-			Sort = targetSort()
+			Sort = targetSort(),
 		})
 	end
 
@@ -7113,7 +7491,7 @@ run(function()
 		end
 		local attackPlrs = queryTargets(AttackRange.Value)
 		local swingPlrs = AttackRange.Value == SwingRange.Value and attackPlrs or queryTargets(SwingRange.Value)
-		gatherCache = {swingPlrs, attackPlrs}
+		gatherCache = { swingPlrs, attackPlrs }
 		gatherAt = tick()
 		return swingPlrs, attackPlrs
 	end
@@ -7133,7 +7511,9 @@ run(function()
 		end
 		local now = tick()
 		if (now - _fastAcqTime) < 0.03 and _fastAcqRes then
-			if not (aliveTarget(_fastAcqRes) and inReach(_fastAcqRes)) then return nil end
+			if not (aliveTarget(_fastAcqRes) and inReach(_fastAcqRes)) then
+				return nil
+			end
 			return _fastAcqRes
 		end
 		_fastAcqTime = now
@@ -7143,7 +7523,9 @@ run(function()
 	end
 
 	local function hasNewSwing()
-		if not LegitAura or not LegitAura.Enabled then return true end
+		if not LegitAura or not LegitAura.Enabled then
+			return true
+		end
 		local controller = bedwars.SwordController
 		local swing = controller and controller.lastSwing or 0
 		local serial = store.kaAutoSwingSerial or 0
@@ -7152,7 +7534,7 @@ run(function()
 		return manual or automatic
 	end
 
-	local ping = {at = 0, rtt = 0.1}
+	local ping = { at = 0, rtt = 0.1 }
 
 	local function serverNow()
 		return workspace:GetServerTimeNow()
@@ -7177,9 +7559,15 @@ run(function()
 	end
 
 	local function kindOn(kind)
-		if kind == 'gloop' then return Gloops.Enabled end
-		if kind == 'ball' then return Fireballs.Enabled end
-		if kind == 'arrow' then return Arrows.Enabled end
+		if kind == 'gloop' then
+			return Gloops.Enabled
+		end
+		if kind == 'ball' then
+			return Fireballs.Enabled
+		end
+		if kind == 'arrow' then
+			return Arrows.Enabled
+		end
 		return false
 	end
 
@@ -7206,11 +7594,15 @@ run(function()
 
 	local function fastList()
 		local now = os.clock()
-		if now - fast.listAt < 1 then return fast.list end
+		if now - fast.listAt < 1 then
+			return fast.list
+		end
 		fast.listAt = now
 		table.clear(fast.list)
 		local inv = store.inventory and store.inventory.inventory
-		if not inv then return fast.list end
+		if not inv then
+			return fast.list
+		end
 		for _, item in inv.items do
 			local itype = item.itemType
 			local meta = bedwars.ItemMeta[itype]
@@ -7236,7 +7628,9 @@ run(function()
 									break
 								end
 							end
-							if ammo then break end
+							if ammo then
+								break
+							end
 						end
 					end
 					if ammo or not src.ammoItemTypes then
@@ -7251,7 +7645,7 @@ run(function()
 								pm = pm,
 								src = src,
 								kind = kind,
-								dmg = pm.combat and tonumber(pm.combat.damage) or 0
+								dmg = pm.combat and tonumber(pm.combat.damage) or 0,
 							})
 						end
 					end
@@ -7259,8 +7653,12 @@ run(function()
 			end
 		end
 		table.sort(fast.list, function(a, b)
-			if a.kind ~= b.kind then return kindRank[a.kind] < kindRank[b.kind] end
-			if a.dmg ~= b.dmg then return a.dmg > b.dmg end
+			if a.kind ~= b.kind then
+				return kindRank[a.kind] < kindRank[b.kind]
+			end
+			if a.dmg ~= b.dmg then
+				return a.dmg > b.dmg
+			end
 			return a.id < b.id
 		end)
 		return fast.list
@@ -7268,17 +7666,30 @@ run(function()
 
 	local peekSpots = function(up, side)
 		return {
-			up * 0.8, up * -0.8, side * 0.9, side * -0.9,
-			up * 1.6, up * -1.6, side * 0.9 + up * 1.2, side * -0.9 + up * 1.2,
-			up * 2.1, up * -2.4, side * 0.9 - up * 1.2, side * -0.9 - up * 1.2
+			up * 0.8,
+			up * -0.8,
+			side * 0.9,
+			side * -0.9,
+			up * 1.6,
+			up * -1.6,
+			side * 0.9 + up * 1.2,
+			side * -0.9 + up * 1.2,
+			up * 2.1,
+			up * -2.4,
+			side * 0.9 - up * 1.2,
+			side * -0.9 - up * 1.2,
 		}
 	end
 
 	local function fastAim(e, ent, root)
 		local pm, src = e.pm, e.src
 		local gravity = tonumber(pm.gravitationalAcceleration)
-		if gravity == nil then gravity = 196.2 end
-		if gravity < 1 then gravity = 0 end
+		if gravity == nil then
+			gravity = 196.2
+		end
+		if gravity < 1 then
+			gravity = 0
+		end
 		local maxCharge = tonumber(src.maxStrengthChargeSec) or 0
 		local pct = AutoCharge.Enabled and math.clamp(ChargeRate.Value / 100, 0, 1) or 0
 		local draw = maxCharge * pct
@@ -7305,10 +7716,10 @@ run(function()
 		local map = workspace:FindFirstChild('Map')
 		if map then
 			fast.ray.FilterType = Enum.RaycastFilterType.Include
-			fast.ray.FilterDescendantsInstances = {map}
+			fast.ray.FilterDescendantsInstances = { map }
 		else
 			fast.ray.FilterType = Enum.RaycastFilterType.Exclude
-			fast.ray.FilterDescendantsInstances = {lplr.Character, gameCamera, ent.Character}
+			fast.ray.FilterDescendantsInstances = { lplr.Character, gameCamera, ent.Character }
 		end
 		local base = eroot.Position + Vector3.new(0, hip * 0.15, 0)
 		if e.kind == 'gloop' then
@@ -7322,7 +7733,9 @@ run(function()
 			end
 		end
 		local bow = bedwars.BowConstantsTable or {}
-		local rx, ry, rz = bow.RelX or 0.8, bow.RelY or -0.6, bow.RelZ or 0
+		local rx = bow.RelX or 0.8
+		local ry = bow.RelY or -0.6
+		local rz = bow.RelZ or 0
 		local rel = src.relativeOverride
 		if type(rel) == 'table' then
 			rx, ry, rz = rel.relX or 0, rel.relY or 0, rel.relZ or 0
@@ -7342,11 +7755,13 @@ run(function()
 			rayCheck = fast.ray,
 			rx = rx,
 			ry = ry,
-			rz = rz
+			rz = rz,
 		}
 		local life = tonumber(pm.predictionLifetimeSec) or tonumber(pm.lifetimeSec) or 3
 		local calc, flight, spawn = solveShot(shot, base)
-		if not (calc and flight) or flight > life then return nil end
+		if not (calc and flight) or flight > life then
+			return nil
+		end
 		local pointUsed = base
 		local function clear(c, f, s)
 			return prediction.IsTrajectoryClear(s, (c - origin).Unit * speed, gravity, f * 0.97, fast.ray)
@@ -7369,10 +7784,10 @@ run(function()
 				end
 			end
 			if not found then
-				fast.noPath = {ent = ent, id = e.id, till = now + 0.15}
+				fast.noPath = { ent = ent, id = e.id, till = now + 0.15 }
 				return nil
 			end
-			fast.peek = {ent = ent, off = found, at = now}
+			fast.peek = { ent = ent, off = found, at = now }
 		end
 		return {
 			dir = (calc - origin).Unit,
@@ -7389,7 +7804,7 @@ run(function()
 			pgrav = shot.playerGravity,
 			rawVel = tvel,
 			velScale = usedVel ~= tvel and BALL_VEL or 1,
-			off = pointUsed - eroot.Position
+			off = pointUsed - eroot.Position,
 		}
 	end
 
@@ -7405,82 +7820,93 @@ run(function()
 	local function shotLead()
 		return math.clamp(math.max(rttNow() / 2 + 0.055, fast.leadNow()), 0.075, 0.25)
 	end
+	-- ↑前メッセージの続き(ここから下が新規分)
 
-	local function fastDone(e, res, localProj, ent, rec)
-		local dg = fast.dg
-		if dg then
-			local good = type(res) == 'table' and res.accepted == true
-			local key = good and 'accepted' or 'refused'
-			dg[key] = (dg[key] or 0) + 1
-			if not good then
-				local parts = {}
-				if type(res) == 'table' then
-					for k, v in res do
-						if #parts < 6 and typeof(v) ~= 'Instance' and type(v) ~= 'table' then
-							parts[#parts + 1] = tostring(k) .. '=' .. tostring(v)
-						end
-					end
-				else
-					parts[1] = 'no reply'
-				end
-				dg.why = table.concat(parts, ' ')
-				if rec then rec.refuse = dg.why end
+	function fast.pendState(now)
+		local oldest
+		for id, at in fast.pend do
+			if now - at > 30 then
+				fast.pend[id] = nil
+			elseif not oldest or at < oldest then
+				oldest = at
 			end
-			if rec then rec.accepted = good end
 		end
-		fast.acc = fast.acc * 0.9 + (type(res) == 'table' and res.accepted == true and 0.1 or 0)
-		fast.lastAns = type(res) == 'table' and res.accepted == true
-		fast.refRun = fast.lastAns and 0 or (fast.refRun or 0) + 1
-		if fast.lastAns then fast.lastGood = os.clock() end
-		if type(res) == 'table' and res.accepted == true then
-			if e.kind == 'gloop' and ent and ent.Character then
-				fast.glue[ent.Character] = os.clock()
+		if not oldest then
+			fast.probeN = 0
+			return nil
+		end
+		if now - oldest > math.max(1, rttNow() * 3 + 0.4) then
+			if fast.probeN > 0 and now - fast.probeAt < math.min(3 * 2 ^ (fast.probeN - 1), 12) then
+				return 'hold'
 			end
-			fast.rej[e.id] = nil
-			fast.lead = math.max(fast.leadNow() - 0.01, 0)
-			fast.leadAt = os.clock()
+			return 'probe'
+		end
+		return nil
+	end
+
+	local function fastDone(e, res, localProj, ent, gen)
+		local current = gen == nil or gen == fast.gen
+		if current then
+			fast.acc = fast.acc * 0.9 + (type(res) == 'table' and res.accepted == true and 0.1 or 0)
+		end
+		if type(res) == 'table' and res.accepted == true then
+			if current then
+				if e.kind == 'gloop' and ent and ent.Character then
+					fast.glue[ent.Character] = os.clock()
+				end
+				fast.rej[e.id] = nil
+				fast.lead = math.max(fast.leadNow() - 0.01, 0)
+				fast.leadAt = os.clock()
+			end
 			if typeof(res.model) == 'Instance' then
-				pcall(function() res.model.Parent = replicatedStorage end)
+				pcall(function()
+					res.model.Parent = replicatedStorage
+				end)
 			end
 			local sound = e.src.launchSound
-			sound = sound and sound[math.random(1, #sound)] or nil
+			sound = current and sound and sound[math.random(1, #sound)] or nil
 			if sound and bedwars.SoundManager then
-				pcall(function() bedwars.SoundManager:playSound(sound) end)
+				pcall(function()
+					bedwars.SoundManager:playSound(sound)
+				end)
 			end
 			return
 		end
 		if localProj and localProj.Parent then
-			pcall(function() localProj:Destroy() end)
+			pcall(function()
+				localProj:Destroy()
+			end)
+		end
+		if not current then
+			return
 		end
 		local strikes = (fast.rej[e.id] or 0) + 1
 		fast.rej[e.id] = strikes
 		fast.lead = math.min(shotLead() + 0.015, 0.25)
 		fast.leadAt = os.clock()
-		fast.ready[e.id] = os.clock() + math.min(0.25 * 2 ^ (strikes - 1), 2)
+		fast.ready[e.id] = math.max(fast.ready[e.id] or 0, os.clock() + math.min(0.6 * 2 ^ (strikes - 1), 2))
 	end
 
 	local function sendEquip(item)
 		fast.sw[#fast.sw + 1] = os.clock()
-		fast.eqSent, fast.eqItem, fast.eqAck, fast.eqRes = os.clock(), item, nil, 'no answer yet'
 		task.spawn(function()
-			local ok, got, value = pcall(function()
-				return bedwars.Client:Get(remoteName('EquipItem', 'SetInvItem')):CallServerAsync({hand = item}):timeout(0.4):await()
+			pcall(function()
+				bedwars.Client:Get(remoteName('EquipItem', 'SetInvItem')):CallServerAsync({ hand = item }):timeout(0.4):await()
 			end)
-			if fast.eqItem == item then
-				fast.eqAck = os.clock()
-				fast.eqRes = string.format('%s %s %s', tostring(ok), tostring(got), fast.brief(value))
-			end
 		end)
 	end
 
 	local function equip(hand, tool, waitSec)
 		if LegitSwitch.Enabled and hand then
-			if store.hand and store.hand.tool == tool then return os.clock(), true end
+			if store.hand and store.hand.tool == tool then
+				return os.clock(), true
+			end
 			local slot = getHotbar(tool)
 			if slot ~= nil then
 				fast.sw[#fast.sw + 1] = os.clock()
 				local began = os.clock()
-				bedwars.Store:dispatch({type = 'InventorySelectHotbarSlot', slot = slot})
+				local selected = store.inventory.hotbarSlot
+				bedwars.Store:dispatch({ type = 'InventorySelectHotbarSlot', slot = slot })
 				local limit = os.clock() + (waitSec or 0.25)
 				while hand.Value ~= tool and os.clock() < limit do
 					runService.Heartbeat:Wait()
@@ -7488,6 +7914,9 @@ run(function()
 				if hand.Value == tool then
 					fast.ack = (fast.ack or 0.1) * 0.7 + math.min(os.clock() - began, 0.25) * 0.3
 					return os.clock(), true
+				end
+				if selected ~= slot and store.inventory.hotbarSlot == slot then
+					return os.clock(), false
 				end
 			end
 		end
@@ -7497,9 +7926,13 @@ run(function()
 
 	local function alignDelay(ent, lat, landIn)
 		local ref = lastHitAt(ent, lat)
-		if ref <= 0 then return 0 end
+		if ref <= 0 then
+			return 0
+		end
 		local gap = serverNow() + landIn - ref
-		if gap >= 0.12 then return 0 end
+		if gap >= 0.12 then
+			return 0
+		end
 		return math.min(0.12 - gap + 0.01, 0.2)
 	end
 
@@ -7507,230 +7940,61 @@ run(function()
 		local first = src.firstPerson and src.firstPerson.fireAnimation
 		local third = src.thirdPerson and src.thirdPerson.fireAnimation
 		if first and first ~= 0 then
-			pcall(function() bedwars.ViewmodelController:playAnimation(first, {fadeTime = 0.12}) end)
+			pcall(function()
+				bedwars.ViewmodelController:playAnimation(first, { fadeTime = 0.12 })
+			end)
 		end
 		if third and third ~= 0 then
-			pcall(function() bedwars.GameAnimationUtil:playAnimation(lplr, third) end)
+			pcall(function()
+				bedwars.GameAnimationUtil:playAnimation(lplr, third)
+			end)
 		end
-	end
-
-	function fast.brief(v)
-		if type(v) ~= 'table' then return tostring(v) end
-		local parts = {}
-		for k, x in v do
-			if #parts < 5 and typeof(x) ~= 'Instance' and type(x) ~= 'table' then
-				parts[#parts + 1] = tostring(k) .. '=' .. tostring(x)
-			end
-		end
-		table.sort(parts)
-		return #parts > 0 and table.concat(parts, ' ') or 'empty table'
-	end
-
-	function fast.ammoCount(e)
-		local inv = store.inventory and store.inventory.inventory
-		local n = 0
-		if inv and e.ammo then
-			for _, item in inv.items do
-				if item.itemType == e.ammo then n += tonumber(item.amount) or 0 end
-			end
-		end
-		return n
-	end
-
-	function fast.handState(tool)
-		local char = lplr.Character
-		local hand = char and char:FindFirstChild('HandInvItem')
-		local pub = char and char:FindFirstChild('PublicHandInvItem')
-		return hand and hand.Value == tool and 1 or 0, pub and pub.Value == tool and 1 or 0
-	end
-
-	function fast.snap(rec, e, tool, aim, callAt)
-		local f, fs = {}, {}
-		rec.f, rec.fs = f, fs
-		local char = lplr.Character
-		local hum = char and char:FindFirstChildOfClass('Humanoid')
-		local vel = rec.myVel or Vector3.zero
-		local rtt = rttNow()
-		local srv = serverNow()
-		f['my flat speed'] = Vector3.new(vel.X, 0, vel.Z).Magnitude
-		f['my vertical speed'] = vel.Y
-		f['my vertical speed abs'] = math.abs(vel.Y)
-		f['studs the server is behind me'] = vel.Magnitude * rtt / 2
-		f['target distance'] = rec.dist or 0
-		f['target height above me'] = (typeof(rec.tgt) == 'Vector3' and typeof(rec.me) == 'Vector3') and rec.tgt.Y - rec.me.Y or 0
-		f['shot pitch degrees'] = math.deg(math.asin(math.clamp(aim.dir.Y, -1, 1)))
-		f['shot speed over item speed'] = (e.pm and e.pm.launchVelocity and e.pm.launchVelocity > 0) and aim.speed / e.pm.launchVelocity or 0
-		f['origin height above my root'] = aim.origin.Y - aim.selfPos.Y
-		local handle = typeof(tool) == 'Instance' and tool:FindFirstChild('Handle')
-		local bo = handle and handle:FindFirstChild('BulletOrigin')
-		f['origin distance from the real bullet origin'] = (bo and bo:IsA('Attachment')) and (bo.WorldPosition - aim.origin).Magnitude or -1
-		f['ping ms'] = rtt * 1000
-		f['switch lead ms'] = fast.leadNow() * 1000
-		local acked = fast.eqAck ~= nil and fast.eqItem == tool
-		f['ms since the equip was sent'] = fast.eqSent and (callAt - fast.eqSent) * 1000 or -1
-		f['equip acked before the shot'] = acked and 1 or 0
-		f['ms the equip ack came before the shot'] = acked and (callAt - fast.eqAck) * 1000 or -1
-		f['seconds since last accepted shot'] = rec.sinceGood or 0
-		f['seconds since last shot'] = rec.sinceShot or 0
-		f['last shot was refused'] = rec.prevAns == false and 1 or 0
-		f['refusals in a row'] = fast.refRun or 0
-		f['seconds into the fight'] = fast.engageAt and srv - fast.engageAt or -1
-		f['ms since last sword send'] = kaLastRealSend > 0 and (srv - kaLastRealSend) * 1000 or -1
-		f['arrows in bag'] = fast.ammoCount(e)
-		local h1, p1 = fast.handState(tool)
-		f['client hand is the bow'] = h1
-		f['public hand is the bow'] = p1
-		f['bow is in my character'] = (typeof(tool) == 'Instance' and tool.Parent == char) and 1 or 0
-		f['my health'] = hum and hum.Health or -1
-		f['on the ground'] = (hum and hum.FloorMaterial ~= Enum.Material.Air) and 1 or 0
-		local state = hum and hum:GetState()
-		fs.state = state and tostring(state) or '?'
-		f['jumping or falling'] = (state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall) and 1 or 0
-		local dmgAt = char and char:GetAttribute('LastDamageTakenTime')
-		f['seconds since I took damage'] = type(dmgAt) == 'number' and srv - dmgAt or -1
-		local spawnAt = char and char:GetAttribute('SpawnTime')
-		f['seconds since I spawned'] = type(spawnAt) == 'number' and srv - spawnAt or -1
-		fs.tool = typeof(tool) == 'Instance' and table.concat(fast.attrs(tool), ',') or '?'
-		fs.equip = fast.eqRes or 'none'
-	end
-
-	function fast.attrs(c)
-		local list = {}
-		if typeof(c) ~= 'Instance' then return list end
-		for name, val in c:GetAttributes() do
-			if name ~= 'LastDamageTakenTime' and name ~= 'LastDamagedByUser' and val ~= false and val ~= 0 and val ~= '' and #list < 14 then
-				list[#list + 1] = name .. '=' .. tostring(val)
-			end
-		end
-		table.sort(list)
-		return list
-	end
-
-	function fast.histVel(dg, char)
-		local h = dg and dg.hist
-		if not h or h.char ~= char or #h < 4 then return nil end
-		local last = h[#h]
-		if os.clock() - last.t > 0.1 then return nil end
-		local out = {}
-		for i, back in {0.1, 0.2, 0.4} do
-			local ref
-			for k = #h - 1, 1, -1 do
-				if last.t - h[k].t >= back then
-					ref = h[k]
-					break
-				end
-			end
-			if ref then out[i] = (last.p - ref.p) / (last.t - ref.t) end
-		end
-		return out
 	end
 
 	local function launchShot(e, tool, aim, real, ent)
 		local shotId = fastId()
-		local launch = {shotId = fastId(), drawDurationSec = aim.drawSec}
+		local launch = { shotId = fastId(), drawDurationSec = aim.drawSec }
 		local vel = aim.dir * aim.speed
 		local localProj
-		if real then playFireAnimation(e.src) end
+		if real then
+			playFireAnimation(e.src)
+		end
 		pcall(function()
-			localProj = bedwars.ProjectileController:createLocalProjectile(e.src, e.ammo, e.ptype, aim.origin, shotId, vel, launch, nil, nil, tool)
+			localProj = bedwars.ProjectileController:createLocalProjectile(
+				e.src,
+				e.ammo,
+				e.ptype,
+				aim.origin,
+				shotId,
+				vel,
+				launch,
+				nil,
+				nil,
+				tool
+			)
 		end)
 		fast.ready[e.id] = os.clock() + gameCooldown(e.src) + 0.03
-		local sinceShot = os.clock() - (fast.lastShot or 0)
-		local sinceEquip = os.clock() - (fast.sw[#fast.sw] or 0)
 		fast.lastShot = os.clock()
 		local timeArg = serverNow() - 0.045
-		local rec
-		local dg = fast.dg
-		if dg and dg.shots and #dg.shots < 300 then
-			local eroot = ent.RootPart
-			rec = {
-				srv = serverNow(), kind = e.kind, item = e.id, char = ent.Character,
-				me = aim.selfPos, tgt = eroot and eroot.Position or aim.point, tvel = aim.rawVel, calc = aim.calc, point = aim.point,
-				dist = eroot and (eroot.Position - aim.selfPos).Magnitude or 0,
-				flight = aim.flight, speed = aim.speed, draw = aim.drawSec, peeked = aim.peeked, lead = fast.leadNow(), rtt = rttNow(), stamps = {},
-				origin = aim.origin, dir = aim.dir, grav = aim.grav, sinceShot = sinceShot, sinceEquip = sinceEquip, tool = tostring(tool),
-				velScale = aim.velScale, off = aim.off, pid = dg.pid or 1
-			}
-			rec.hv = fast.histVel(dg, ent.Character)
-			rec.tattr = fast.attrs(ent.Character)
-			do
-				local scn = bedwars.SwordController
-				local lsw = scn and scn.lastSwing
-				rec.swingAge = type(lsw) == 'number' and tick() - lsw or nil
-			end
-			do
-				local hc = lplr.Character
-				local hv = hc and hc:FindFirstChild('HandInvItem')
-				local hp = hc and hc:FindFirstChild('PublicHandInvItem')
-				rec.held = hv and typeof(hv.Value) == 'Instance' and hv.Value.Name or 'none'
-				rec.pubHeld = hp and typeof(hp.Value) == 'Instance' and hp.Value.Name or 'none'
-			end
-			do
-				local myRoot = entitylib.character and entitylib.character.RootPart
-				rec.myVel = myRoot and myRoot.AssemblyLinearVelocity or Vector3.zero
-				rec.prevAns = fast.lastAns
-				rec.sinceGood = os.clock() - (fast.lastGood or 0)
-			end
-			if hs.on then rec.hit = false end
-			dg.shots[#dg.shots + 1] = rec
-			task.spawn(function()
-				local conn
-				pcall(function()
-					local char = rec.char
-					if not char then return end
-					conn = char:GetAttributeChangedSignal('LastDamageTakenTime'):Connect(function()
-						local v = char:GetAttribute('LastDamageTakenTime')
-						if type(v) == 'number' and #rec.stamps < 6 then
-							rec.stamps[#rec.stamps + 1] = {v = v, by = char:GetAttribute('LastDamagedByUser')}
-						end
-					end)
-					local began = os.clock()
-					local fl = math.max(aim.flight, 0.05)
-					local stopAt = math.min(fl + 0.12, 1.2)
-					local sm = {}
-					rec.sm = sm
-					while true do
-						local el = os.clock() - began
-						local r = ent.RootPart
-						if r and r.Parent then
-							local p = r.Position
-							if rec.act == nil and el >= fl then
-								rec.act = p
-								rec.avel = r.AssemblyLinearVelocity
-							end
-							if #sm < 280 and (#sm == 0 or el - sm[#sm - 3] >= 0.01) then
-								sm[#sm + 1] = el
-								sm[#sm + 1] = p.X
-								sm[#sm + 1] = p.Y
-								sm[#sm + 1] = p.Z
-							end
-						end
-						if el >= stopAt then break end
-						runService.Heartbeat:Wait()
-					end
-					task.wait(rttNow() + 0.7)
-				end)
-				if conn then conn:Disconnect() end
-			end)
+		if hs.on and not kaFuryActive and (e.kind == 'arrow' or e.kind == 'ball') then
+			pcall(hs.onShot, timeArg + 0.045, e.kind, aim.flight)
 		end
-		if hs.on and (e.kind == 'arrow' or e.kind == 'ball') then
-			pcall(hs.onShot, timeArg + 0.045, e.kind, aim.flight, rec)
-		end
-		if rec then pcall(fast.snap, rec, e, tool, aim, os.clock()) end
 		task.spawn(function()
+			local gen = fast.gen
 			local sentAt = os.clock()
+			fast.pendN += 1
+			local pendId = fast.pendN
+			fast.pend[pendId] = sentAt
 			local ok, res = pcall(function()
-				return bedwars.Client:Get(remoteName('FireProjectile', 'ProjectileFire')):CallServer(tool, e.ammo, e.ptype, aim.origin, aim.selfPos, vel, shotId, launch, timeArg)
+				if aim.fire then
+					return aim.fire:InvokeServer(tool, e.ammo, e.ptype, aim.origin, aim.selfPos, vel, shotId, launch, timeArg)
+				end
+				return bedwars.Client
+					:Get(remoteName('FireProjectile', 'ProjectileFire'))
+					:CallServer(tool, e.ammo, e.ptype, aim.origin, aim.selfPos, vel, shotId, launch, timeArg)
 			end)
-			if rec and rec.f then
-				local h2, p2 = fast.handState(tool)
-				rec.f['after: reply ms'] = (os.clock() - sentAt) * 1000
-				rec.f['client hand is the bow at the reply'] = h2
-				rec.f['public hand is the bow at the reply'] = p2
-				rec.f['equip acked by the reply'] = (fast.eqAck ~= nil and fast.eqItem == tool) and 1 or 0
-				rec.fs.reply = ok and fast.brief(res) or 'error'
-			end
-			fastDone(e, ok and res or nil, localProj, ent, rec)
+			fast.pend[pendId] = nil
+			fastDone(e, ok and res or nil, localProj, ent, gen)
 		end)
 	end
 
@@ -7739,7 +8003,9 @@ run(function()
 	end
 
 	local function pinHand()
-		if fast.busy and LegitSwitch.Enabled then return end
+		if fast.busy and LegitSwitch.Enabled then
+			return
+		end
 		local held = store.hand and store.hand.tool
 		local char = lplr.Character
 		local hand = char and char:FindFirstChild('HandInvItem')
@@ -7754,13 +8020,79 @@ run(function()
 		end
 	end
 
+	local function burstEquip(remote, item)
+		fast.sw[#fast.sw + 1] = os.clock()
+		task.spawn(function()
+			pcall(function()
+				remote:InvokeServer({ hand = item })
+			end)
+		end)
+	end
+
+	local function fastBurst(e, ent)
+		local tool = e.item.tool
+		local root = entitylib.character and entitylib.character.RootPart
+		local back = store.hand and store.hand.tool
+		if back == tool or not (back and back.Parent) then
+			back = store.tools and store.tools.sword and store.tools.sword.tool
+		end
+		if not (root and tool and tool.Parent and back and back.Parent and getHotbar(tool) ~= nil) then
+			return
+		end
+		local got, remote, fire = pcall(function()
+			return bedwars.Client:Get(remoteName('EquipItem', 'SetInvItem')).instance,
+				bedwars.Client:Get(remoteName('FireProjectile', 'ProjectileFire')).instance
+		end)
+		if not (got and typeof(remote) == 'Instance' and typeof(fire) == 'Instance') then
+			return
+		end
+		if not (Killaura.Enabled and FastHits.Enabled) then
+			return
+		end
+		local aim = fastAim(e, ent, root)
+		if not aim then
+			fast.skip[e.id] = os.clock() + 0.5
+			return
+		end
+		aim.fire = fire
+		fast.tripN = (fast.tripN or 0) + 1
+		fast.tripCur = fast.tripN
+		fast.pinUntil = os.clock() + rttNow() + 0.25
+		burstEquip(remote, tool)
+		local ok, err = pcall(launchShot, e, tool, aim, false, ent)
+		burstEquip(remote, back)
+		fast.endAt = os.clock()
+		if not ok then
+			warn('[aerov4] Killaura fast hits: ' .. tostring(err))
+		end
+		local gen = fast.gen
+		task.delay(rttNow() + 0.3, function()
+			if fast.gen ~= gen or fast.busy then
+				return
+			end
+			local pub = lplr.Character and lplr.Character:FindFirstChild('PublicHandInvItem')
+			local held = store.hand and store.hand.tool
+			if pub and pub.Value and held and pub.Value.Name ~= held.Name then
+				sendEquip(held)
+			end
+		end)
+	end
+
 	local function fastSend(trip, ent)
+		if not LegitSwitch.Enabled then
+			fastBurst(trip[1], ent)
+			return
+		end
 		local gen = fast.gen
 		local slotRef = fast.slotRef
 		fast.slotRef = nil
 		fast.busy = true
 		fast.busyAt = os.clock()
+		local began = fast.busyAt
 		fast.pinUntil = math.huge
+		fast.tripN = (fast.tripN or 0) + 1
+		local tripId = fast.tripN
+		fast.tripCur = tripId
 		task.spawn(function()
 			local char = lplr.Character
 			local hand = char and char:FindFirstChild('HandInvItem')
@@ -7768,7 +8100,9 @@ run(function()
 			local usedTools = {}
 			for _, e in trip do
 				usedTools[e.item.tool] = true
-				if e.item.tool == back then back = nil end
+				if e.item.tool == back then
+					back = nil
+				end
 			end
 			if not (back and back.Parent) then
 				back = store.tools and store.tools.sword and store.tools.sword.tool
@@ -7777,17 +8111,20 @@ run(function()
 			pcall(function()
 				for _, e in trip do
 					if not tripAlive(gen, ent) then
-						dgc('trip stopped')
 						break
 					end
 					local tool = e.item.tool
-					if tool and tool.Parent and kindOn(e.kind) then
+					if tool and tool.Parent and kindOn(e.kind) and getHotbar(tool) ~= nil then
 						local sentAt, real = equip(hand, tool)
 						switched = true
 						local left = (real and 0.02 or shotLead()) - (os.clock() - sentAt)
-						if left > 0 then task.wait(left) end
+						if left > 0 then
+							task.wait(left)
+						end
 						local toReady = (fast.ready[e.id] or 0) - os.clock()
-						if toReady > 0 then task.wait(toReady) end
+						if toReady > 0 then
+							task.wait(toReady)
+						end
 						local root = entitylib.character and entitylib.character.RootPart
 						local aim = root and tripAlive(gen, ent) and fastAim(e, ent, root)
 						if aim and slotRef and (e.kind == 'arrow' or e.kind == 'ball') then
@@ -7806,13 +8143,11 @@ run(function()
 								aim = fastAim(e, ent, root) or aim
 							end
 						end
-						if aim then
-							dgc('shot ' .. e.kind)
+						if not aim then
+							fast.skip[e.id] = os.clock() + 0.5
+						elseif tripAlive(gen, ent) then
 							launchShot(e, tool, aim, real, ent)
 							task.wait(fast.hold)
-						else
-							dgc('no aim at launch')
-							fast.skip[e.id] = os.clock() + 0.15
 						end
 					end
 				end
@@ -7827,7 +8162,9 @@ run(function()
 					pcall(equip, hand, want, 0.1)
 				end
 				task.delay(rttNow() + 0.3, function()
-					if fast.gen ~= gen or fast.busy then return end
+					if fast.gen ~= gen or fast.busy then
+						return
+					end
 					local cur = store.hand and store.hand.tool
 					if want and want.Parent and cur and cur ~= want and usedTools[cur] then
 						pcall(equip, hand, want)
@@ -7835,16 +8172,22 @@ run(function()
 					end
 					local pub = lplr.Character and lplr.Character:FindFirstChild('PublicHandInvItem')
 					local now = store.hand and store.hand.tool
-					if pub and now and pub.Value ~= now then sendEquip(now) end
+					if pub and pub.Value and now and pub.Value.Name ~= now.Name then
+						sendEquip(now)
+					end
 				end)
 			end
-			fast.pinUntil = os.clock() + rttNow() + 0.25
-			fast.hideUntil = os.clock() + 0.06
-			local dg = fast.dg
-			if dg then dg.busyS = (dg.busyS or 0) + os.clock() - fast.busyAt end
+			local current = fast.tripCur == tripId
+			if current then
+				fast.pinUntil = os.clock() + rttNow() + 0.25
+				fast.hideUntil = os.clock() + 0.06
+			end
 			if fast.gen == gen then
-				fast.busy = false
-				fast.at = os.clock() + 0.1
+				if current then
+					fast.busy = false
+					fast.endAt = os.clock()
+					fast.at = os.clock() + 0.1
+				end
 			end
 		end)
 	end
@@ -7862,7 +8205,7 @@ run(function()
 		end
 		local found = fastAim(e, ent, root)
 		local ok = found ~= nil
-		cache[e.id] = {ent = ent, at = now, ok = ok, flight = found and found.flight or nil}
+		cache[e.id] = { ent = ent, at = now, ok = ok, flight = found and found.flight or nil }
 		return ok
 	end
 
@@ -7878,10 +8221,16 @@ run(function()
 	end
 
 	local function tripWorth(e)
-		if e.kind ~= 'arrow' or (e.dmg or 0) <= 0 then return true end
+		if e.kind ~= 'arrow' or (e.dmg or 0) <= 0 then
+			return true
+		end
 		local sd = swordDamage()
-		if sd <= 0 then return true end
-		if kaLastRealSend <= 0 or serverNow() - kaLastRealSend > 0.5 then return true end
+		if sd <= 0 then
+			return true
+		end
+		if kaLastRealSend <= 0 or serverNow() - kaLastRealSend > 0.5 then
+			return true
+		end
 		local lead = LegitSwitch.Enabled and ((fast.ack or 0.1) + 0.03) or shotLead()
 		local cost = math.clamp((lead + 0.1) / 0.283 - 0.35, 0.18, 1)
 		local acc = fast.acc
@@ -7889,52 +8238,58 @@ run(function()
 			acc += (0.9 - acc) * math.min((os.clock() - (fast.lastShot or 0)) / 8, 1)
 		end
 		local worth = e.dmg * acc >= cost * sd * 0.85
-		local dg = fast.dg
-		if dg then
-			dg.worth = string.format('arrow damage %.1f, sword damage %.1f, accept rate %.2f, cost %.2f, needs %.1f has %.1f, switch lead used %.3f, learned lead %.3f, ping %.0fms', e.dmg, sd, acc, cost, cost * sd * 0.85, e.dmg * acc, lead, fast.leadNow(), rttNow() * 1000)
-		end
 		return worth
 	end
 
 	local function fireFast(ent)
 		local callNow = os.clock()
-		if callNow - (fast.lastCall or 0) > 1 then fast.engageAt = serverNow() end
+		if callNow - (fast.lastCall or 0) > 1 then
+			fast.engageAt = serverNow()
+		end
 		fast.lastCall = callNow
-		dgc('calls')
 		if hs.wasDown then
-			dgc('you are dead')
 			return
 		end
 		if kaLastRealSend <= 0 then
 			local firstAt = os.clock()
 			fast.noSendSince = fast.noSendSince or firstAt
 			if firstAt - fast.noSendSince < 1.5 then
-				dgc('waiting for first hit')
 				return
 			end
 		else
 			fast.noSendSince = nil
 		end
 		if kaLastRealSend ~= fast.seenSend then
-			if kaLastRealSend - (fast.seenSend or 0) > 3 then fast.engageAt = kaLastRealSend end
+			if kaLastRealSend - (fast.seenSend or 0) > 3 then
+				fast.engageAt = kaLastRealSend
+			end
 			fast.seenSend = kaLastRealSend
 		end
 		local now = os.clock()
-		if fast.busy and now - fast.busyAt > 2.5 then fast.busy = false end
+		if fast.busy and now - fast.busyAt > 2.5 then
+			fast.busy = false
+		end
+		if LegitSwitch.Enabled and kaSeq == fast.seqAtTrip and now - (fast.endAt or 0) < 0.6 then
+			return
+		end
 		if fast.busy or now < fast.at then
-			dgc(fast.busy and 'busy with a trip' or 'waiting before looking for a shot again')
 			return
 		end
 		if fast.engageAt and serverNow() - fast.engageAt < 0.35 then
-			dgc('fight just started')
 			return
 		end
+		local pendState = fast.pendState(now)
+		if pendState == 'hold' then
+			return
+		end
+		local waiting = pendState == 'probe'
 		local root = entitylib.character and entitylib.character.RootPart
 		local eroot = ent.RootPart
-		if not (root and eroot and ent.Character) then return end
+		if not (root and eroot and ent.Character) then
+			return
+		end
 		local list = fastList()
 		if #list == 0 then
-			dgc('no projectile items found')
 			fast.at = now + 0.5
 			return
 		end
@@ -7943,7 +8298,6 @@ run(function()
 			table.remove(fast.sw, 1)
 		end
 		if #fast.sw >= 480 then
-			dgc('switch cap')
 			return
 		end
 		local dist = (eroot.Position - root.Position).Magnitude
@@ -7955,28 +8309,31 @@ run(function()
 		end
 		if not glued then
 			local at = fast.glue[ent.Character]
-			if at and os.clock() - at < 1 then glued = true end
+			if at and os.clock() - at < 1 then
+				glued = true
+			end
 		end
-		local trip, picked = {}, {}
+		local trip = {}
+		local picked = {}
 		local soonest = math.huge
 		for _, e in list do
 			if not picked[e.kind] and kindOn(e.kind) and now >= (fast.skip[e.id] or 0) then
 				local usable = true
-				if e.kind == 'gloop' then
+				if getHotbar(e.item.tool) == nil then
+					usable = false
+				elseif e.kind == 'gloop' then
 					usable = not glued and dist <= 45
 				elseif e.kind == 'ball' then
 					usable = dist <= 60 and (ent.Player ~= nil or Targets.NPCs.Enabled)
 				end
 				if usable then
 					local left = (fast.ready[e.id] or 0) - now
-					if left > shotLead() then
+					if left > (LegitSwitch.Enabled and shotLead() or 0) then
 						soonest = math.min(soonest, left)
-						dgc('game cooldown ' .. e.kind)
 					elseif probeAim(e, ent, root) then
 						picked[e.kind] = true
 						table.insert(trip, e)
 					else
-						dgc('no clear shot ' .. e.kind)
 						fast.skip[e.id] = now + 0.15
 					end
 				end
@@ -8002,12 +8359,12 @@ run(function()
 				end
 			end
 		end
-		if hitE then trip = {hitE} end
+		if hitE then
+			trip = { hitE }
+		end
 		for i = #trip, 1, -1 do
-			if not tripWorth(trip[i]) then
+			if LegitSwitch.Enabled and not tripWorth(trip[i]) then
 				table.remove(trip, i)
-				fast.evSkip += 1
-				dgc('not worth the lost hits')
 			end
 		end
 		if #trip == 0 then
@@ -8016,19 +8373,30 @@ run(function()
 		end
 		local swordNow = serverNow()
 		fast.slotRef = nil
-		if hitE and trip[1] == hitE then
+		if not LegitSwitch.Enabled then
+			fast.slotRef = nil
 			local ref = kaLastRealSend
-			if hs.on and ref > 0 and swordNow - ref < 0.6 then
+			if hitE and trip[1] == hitE and hs.on and ref > 0 and swordNow - ref < 0.6 then
 				local flight = probeFlight(hitE)
 				if flight == nil then
-					dgc('no flight time')
+					return
+				end
+				local slot = ref + (kaFuryActive and 0.15 or 0.185) - math.max(flight, 0) - hs.resid[hitE.kind]
+				if swordNow < slot - 0.012 or swordNow > slot + (kaFuryActive and 0.03 or 0.05) then
+					return
+				end
+			end
+		elseif hitE and trip[1] == hitE then
+			local ref = kaLastRealSend
+			if hs.on and not kaFuryActive and ref > 0 and swordNow - ref < 0.6 then
+				local flight = probeFlight(hitE)
+				if flight == nil then
 					return
 				end
 				local slot = ref + 0.185 - math.max(flight, 0) - hs.resid[hitE.kind]
 				local lead0 = LegitSwitch.Enabled and ((fast.ack or 0.1) + 0.03) or shotLead()
 				local ideal = math.max(slot - lead0 - 0.01, ref + 0.012)
 				if swordNow < ideal - 0.004 or swordNow > ideal + 0.07 then
-					dgc('waiting for the right beat')
 					return
 				end
 				fast.slotRef = ref
@@ -8036,28 +8404,46 @@ run(function()
 		elseif kaLastRealSend > 0 and swordNow - kaLastRealSend < 1 then
 			local length = #trip * (shotLead() + fast.hold) + 0.01
 			local late = length - (kaLastSrv + kaPeriod - swordNow)
-			if late > math.max(0.06, length - kaPeriod + 0.03) then return end
+			if late > math.max(0.06, length - kaPeriod + 0.03) then
+				return
+			end
 		end
-		fast.evGo += 1
-		dgc('trips started')
+		if waiting then
+			fast.probeAt = now
+			fast.probeN += 1
+		end
+		if not pairAllowed() then
+			return
+		end
+		budgetPush(os.clock())
+		fast.seqAtTrip = kaSeq
 		fast.at = now + 0.1
 		targetinfo.Targets[ent] = tick() + 1
 		fastSend(trip, ent)
 	end
 
 	local function healHand()
-		if hs.rejRun < 3 or hs.wasDown or fast.busy then return end
+		if hs.rejRun < 3 or hs.wasDown or fast.busy then
+			return
+		end
 		local now = os.clock()
-		if now < (fast.healAt or 0) or now - (fast.lastShot or 0) > 4 then return end
+		if now < (fast.healAt or 0) or now - (fast.lastShot or 0) > 4 then
+			return
+		end
 		local sword = store.tools and store.tools.sword
 		local tool = sword and sword.tool
-		if not (tool and tool.Parent) then return end
+		if not (tool and tool.Parent) then
+			return
+		end
+		if not hs.feedLive(serverNow()) then
+			if now >= (fast.healNoteAt or 0) then
+				fast.healNoteAt = now + 1.5
+			end
+			return
+		end
 		fast.healAt = now + 1.5
 		fast.at = math.max(fast.at or 0, now + 0.6)
-		dgc('re-equipped the sword after 3 rejected hits in a row')
 		sendEquip(tool)
-		local tr = hs.tr
-		if tr and #tr < 9000 then tr[#tr + 1] = {k = 'h', t = serverNow()} end
 	end
 
 	local function handWatchdog()
@@ -8066,12 +8452,14 @@ run(function()
 			return
 		end
 		local now = os.clock()
-		if now < (fast.wdNext or 0) then return end
+		if now < (fast.wdNext or 0) then
+			return
+		end
 		fast.wdNext = now + 0.1
 		local char = lplr.Character
 		local pub = char and char:FindFirstChild('PublicHandInvItem')
 		local held = store.hand and store.hand.tool
-		if not (pub and held and held.Parent) or pub.Value == held then
+		if not (pub and held and held.Parent) or (pub.Value and pub.Value.Name == held.Name) then
 			fast.wdAt = nil
 			return
 		end
@@ -8084,6 +8472,7 @@ run(function()
 
 	local function resetFast()
 		fast.gen = fast.gen + 1
+		fast.tripCur = nil
 		fast.busy = false
 		fast.at, fast.listAt, fast.holdSince = 0, 0, nil
 		fast.noSendSince = nil
@@ -8094,88 +8483,177 @@ run(function()
 		table.clear(fast.rej)
 		table.clear(fast.skip)
 		table.clear(fast.sw)
+		table.clear(fast.pend)
+		fast.probeAt = 0
+		fast.probeN = 0
 	end
 
-	local hsSeen = setmetatable({}, {__mode = 'k'})
+	function hs.ownPoll(nowSrv)
+		local own = hs.own
+		local me = lplr.Character
+		if not (me and me.Parent) then
+			return
+		end
+		local v = me:GetAttribute('LastSwordHitTime')
+		if type(v) ~= 'number' then
+			return
+		end
+		if own.char ~= me then
+			own.char, own.last, own.acc = me, v, -1e9
+			return
+		end
+		if v == own.last then
+			return
+		end
+		own.last = v
+		if v - own.acc < hs.frames * hs.fr - 0.004 then
+			own.drop += 1
+			return
+		end
+		own.acc = v
+		local need = 4
+		if next(hs.feedSeen) == nil and own.targets >= 2 then
+			need = 1
+		end
+		if hs.cidSends < need or hs.feedLive(nowSrv) then
+			return
+		end
+		own.n += 1
+		if not own.cids[hs.cid] then
+			own.targets += 1
+		end
+		own.cids[hs.cid] = true
+		local old = hs.cid - 400
+		if old > 0 and own.cids[old] then
+			own.cids[old] = nil
+		end
+		hs.viaOwn = true
+		hs.onStamp(v, nowSrv, os.clock() - (fast.lastShot or 0) < 0.8, 'me')
+		hs.viaOwn = false
+	end
+
+	function hs.serverPoll(nowSrv)
+		local me = lplr.Character
+		if not (me and me.Parent) then
+			return
+		end
+		local v = me:GetAttribute('LastSwordHitTime')
+		if hs.seenChar ~= me then
+			hs.seenChar, hs.seen, hs.acc = me, v, nil
+			return
+		end
+		if type(v) ~= 'number' or v == hs.seen then
+			return
+		end
+		hs.seen = v
+		hs.processed(v, nowSrv)
+	end
+
+	local hsSeen = setmetatable({}, { __mode = 'k' })
 	local function hsPoll(nowSrv)
 		local char = hs.char
-		if not (char and char.Parent) then return end
+		if not (char and char.Parent) then
+			return
+		end
 		local stamp = char:GetAttribute('LastDamageTakenTime')
-		if type(stamp) ~= 'number' then return end
+		if type(stamp) ~= 'number' then
+			return
+		end
 		local prev = hsSeen[char]
 		hsSeen[char] = stamp
-		if prev == nil or stamp == prev then return end
+		if prev == nil then
+			return
+		end
+		if stamp == prev then
+			return
+		end
 		local by = char:GetAttribute('LastDamagedByUser')
-		if by ~= nil and by ~= lplr.UserId then return end
-		hs.onStamp(stamp, nowSrv, os.clock() - (fast.lastShot or 0) < 0.8)
+		if by ~= nil and by ~= lplr.UserId then
+			return
+		end
+		hs.onStamp(stamp, nowSrv, os.clock() - (fast.lastShot or 0) < 0.8, by == lplr.UserId and 'me' or 'none')
 	end
 
 	local function hsStep(nowSrv, dt, fury)
-		if fury or kaPeriod > 0.1834 then
+		if fury then
+			furyObserve()
+		end
+		local furyFrames = fury and math.abs(kaPeriod - 13.5 / 60) < 0.001 and 13
+		if not furyFrames and (fury or kaPeriod > 0.1834) then
 			hs.on = false
 			return nil
 		end
-		if CustomHitReg and CustomHitReg.Enabled and CustomHits and CustomHits.Value < 36 then
+		if not fury and CustomHitReg and CustomHitReg.Enabled and CustomHits and CustomHits.Value < 36 then
 			hs.on = false
 			return nil
 		end
-		if not hs.on then
+		local frames = furyFrames or math.clamp(math.floor(kaPeriod * 120 + 0.5), 12, 22)
+		if not hs.on or frames ~= hs.baseFrames then
 			hs.on = true
-			hs.resume(math.clamp(math.floor(kaPeriod * 120 + 0.5), 12, 22), nowSrv)
+			hs.resume(frames, nowSrv)
 		end
 		hs.rtt = rttNow()
-		hs.rttS = hs.rttS and hs.rttS + (hs.rtt - hs.rttS) * (1 - math.exp(-math.clamp(dt, 0, 0.1) / 8)) or hs.rtt
-		hs.betaLo = math.clamp(hs.rttS * 0.12, 0.003, 0.05)
-		hs.betaWarm = math.clamp(hs.rttS * 0.19, 0.005, 0.08)
-		if not hs.warmed then
-			hs.warmed = true
-			hs.beta = math.max(hs.beta, hs.betaWarm)
-			hs.betaP = math.max(hs.betaP, hs.betaWarm - 0.017 * math.clamp((0.25 - hs.rttS) / 0.15, 0, 1))
-		end
 		hs.dMax = 0.16 + math.max(hs.rtt / 2 - 0.03, 0)
 		hs.expireAfter = 0.55 + hs.rtt * 0.5
+		hs.serverPoll(nowSrv)
 		hsPoll(nowSrv)
+		hs.ownPoll(nowSrv)
 		hs.expire(nowSrv)
-		local d = hs.dEst(nowSrv, hs.rtt)
-		hs.dLast = d
-		hs.betaMax = math.max(math.clamp(hs.jit * 2.5, 0.035, 0.12), (hs.betaWarm or 0) * 1.5)
-		local wantPair = hs.miss >= (hs.pairWas and 0.06 or 0.15) and pairAllowed()
-		if hs.pairWas and not wantPair then
-			hs.beta = math.max(hs.beta, hs.betaWarm)
-		end
-		hs.pairWas = wantPair
-		hs.pairNext = wantPair
-		hs.plan = hs.aim(nowSrv, d)
+		hs.credit = math.min(hs.credit + math.clamp(dt, 0, 0.5) * math.max(4.5 - 1 / (hs.frames * hs.fr), 0), 4)
+		hs.pairNext = hs.miss >= 0.04 and hs.credit >= 1 and pairAllowed()
+		hs.plan = hs.aim(nowSrv)
+		hs.dLast = hs.lead
 		kaLastSrv = hs.plan - kaPeriod
-		return nowSrv >= hs.plan - math.clamp(dt, 0.002, 0.006)
+		return nowSrv >= hs.plan - math.clamp(dt * 1.1, 0.002, 0.009)
 	end
 
 	local function selfDown()
 		local c = lplr.Character
-		if not c then return false end
-		local d, y = c:GetAttribute('Dead'), c:GetAttribute('Dying')
+		if not c then
+			return false
+		end
+		local d = c:GetAttribute('Dead')
+		local y = c:GetAttribute('Dying')
 		return (d ~= nil and d ~= false and d ~= 0 and d ~= '') or (y ~= nil and y ~= false and y ~= 0 and y ~= '')
 	end
 
 	local function attemptFire()
-		if fast.busy or hs.wasDown then return false end
+		if fast.busy then
+			return false
+		end
+		if hs.wasDown then
+			return false
+		end
 		if not hasNewSwing() then
-			kaNoSwing += 1
 			return false
 		end
 		local v = resolveTarget()
-		if not v then return false end
+		if not v then
+			return false
+		end
 		local sword, meta = getAttackData()
-		if not sword or not meta then return false end
+		if not sword or not meta then
+			return false
+		end
 		local char = lplr.Character
-		if not char or not char.PrimaryPart then return false end
+		if not char or not char.PrimaryPart then
+			return false
+		end
 		local tchar = v.Character
-		if not tchar or not tchar.PrimaryPart then return false end
+		if not tchar or not tchar.PrimaryPart then
+			return false
+		end
+		if hs.char ~= tchar then
+			hs.cid += 1
+			hs.cidSends = 0
+		end
 		hs.char = tchar
 		local selfPos = entitylib.character.RootPart.Position
 		local targetPos = tchar.PrimaryPart.Position
 		local dist = (targetPos - selfPos).Magnitude
-		if dist > AttackRange.Value then return false end
+		if dist > math.min(AttackRange.Value, SERVER_REACH + 3.52) then
+			return false
+		end
 		if sword.tool.Name:find('summoner_claw') then
 			local clawNow = tick()
 			if dist > 0.01 and clawNow - (store.kaClawAt or 0) >= 0.6 then
@@ -8184,14 +8662,16 @@ run(function()
 					bedwars.Client:Get('SummonerClawAttackRequest'):SendToServer({
 						position = char.PrimaryPart.Position,
 						direction = (targetPos - char.PrimaryPart.Position).Unit,
-						clientTime = workspace:GetServerTimeNow()
+						clientTime = workspace:GetServerTimeNow(),
 					})
 				end)
 			end
 			return false
 		end
 		local weaponReach = meta.sword and tonumber(meta.sword.attackRange) or nil
-		if not takeToken() then return false end
+		if not takeToken() then
+			return false
+		end
 		if not FireAttackRemote(weaponInstance(sword.tool), tchar, selfPos, targetPos, weaponReach) then
 			return false
 		end
@@ -8200,24 +8680,10 @@ run(function()
 		store.attackReachUpdate = tick() + 1
 		kaPrevSend = kaLastRealSend
 		kaLastRealSend = srvNow
-		if hs.tr then
-			local mroot = entitylib.character.RootPart
-			local troot = tchar.PrimaryPart
-			local hv = char:FindFirstChild('HandInvItem')
-			local pv = char:FindFirstChild('PublicHandInvItem')
-			store.kaSend = {
-				srv = srvNow, me = selfPos, tgt = targetPos, dist = dist, char = tchar,
-				mvel = mroot.AssemblyLinearVelocity, tvel = troot.AssemblyLinearVelocity,
-				hand = hv and typeof(hv.Value) == 'Instance' and hv.Value.Name or 'none',
-				pub = pv and typeof(pv.Value) == 'Instance' and pv.Value.Name or 'none',
-				tattr = fast.attrs(tchar), mattr = fast.attrs(char)
-			}
-		end
+		kaSeq += 1
 		if hs.on then
-			hs.onSend(srvNow, hs.plan, dist > (weaponReach or SERVER_REACH) + 3.5)
+			hs.onSend(srvNow, hs.plan)
 			hs.backupAt = hs.pairNext and srvNow + hs.fr or 0
-		elseif hs.tr and #hs.tr < 9000 then
-			hs.tr[#hs.tr + 1] = {k = 'g', t = srvNow}
 		end
 		store.kaTargetAt = tick()
 		if kaFuryActive then
@@ -8240,19 +8706,33 @@ run(function()
 		local at = hs.backupAt
 		hs.backupAt = 0
 		local tchar = hs.char
-		if not (hs.on and at > 0 and tchar and tchar.Parent and tchar.PrimaryPart) or fast.busy or hs.wasDown then return end
+		if not (hs.on and at > 0 and tchar and tchar.Parent and tchar.PrimaryPart) or fast.busy or hs.wasDown then
+			return
+		end
 		local srvNow = workspace:GetServerTimeNow()
-		if srvNow - at > 0.05 then return end
+		if srvNow - at > 0.05 then
+			return
+		end
 		local sword, meta = getAttackData()
-		if not sword or not meta or not entitylib.isAlive then return end
-		if sword.tool.Name:find('summoner_claw') then return end
+		if not sword or not meta or not entitylib.isAlive then
+			return
+		end
+		if sword.tool.Name:find('summoner_claw') then
+			return
+		end
 		local hum = tchar:FindFirstChildOfClass('Humanoid')
-		if hum and hum.Health <= 0 then return end
+		if hum and hum.Health <= 0 then
+			return
+		end
 		local selfPos = entitylib.character.RootPart.Position
 		local targetPos = tchar.PrimaryPart.Position
 		local weaponReach = meta.sword and tonumber(meta.sword.attackRange) or nil
-		if hs.shadowed(srvNow) then return end
-		if not takeBackup() then return end
+		if hs.shadowed(srvNow) then
+			return
+		end
+		if not takeBackup() then
+			return
+		end
 		if FireAttackRemote(weaponInstance(sword.tool), tchar, selfPos, targetPos, weaponReach) then
 			hs.onBackup(srvNow)
 		end
@@ -8260,7 +8740,9 @@ run(function()
 
 	local killauraFireLoop
 	local function startKillauraFireLoop()
-		if killauraFireLoop then return end
+		if killauraFireLoop then
+			return
+		end
 		kaPeriod = HIT_PERIOD
 		kaLastSrv = workspace:GetServerTimeNow() - kaPeriod
 		kaLastRealSend = 0
@@ -8270,9 +8752,11 @@ run(function()
 		kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
 		kaLastAutoSwing = store.kaAutoSwingSerial or 0
 		killauraFireLoop = task.spawn(function()
-			while Killaura and Killaura.Enabled do
+			local function step()
 				local dtHB = runService.Heartbeat:Wait()
-				if fast.pinUntil > os.clock() then pinHand() end
+				if fast.pinUntil > os.clock() then
+					pinHand()
+				end
 				if FastHits.Enabled then
 					pcall(handWatchdog)
 					pcall(healHand)
@@ -8286,15 +8770,15 @@ run(function()
 				end
 				if fury ~= kaFuryActive then
 					kaFuryActive = fury
-					if kaLastRealSend > 0 then kaLastSrv = kaLastRealSend end
+					if kaLastRealSend > 0 then
+						kaLastSrv = kaLastRealSend
+					end
 				end
 				local target = fury and kaPeriod or kaPeriod - math.min(1 / 120, kaPeriod * 0.06)
 				local nowSrv = workspace:GetServerTimeNow()
 				local okDown, down = pcall(selfDown)
 				down = okDown and down
 				if down then
-					if not hs.wasDown then hs.deadFrom = nowSrv end
-					hs.deadTo = nowSrv
 					hs.backupAt = 0
 				end
 				hs.wasDown = down
@@ -8302,7 +8786,8 @@ run(function()
 					local gap = hs.backupAt - nowSrv
 					if gap > 0 then
 						local stop = os.clock() + gap
-						repeat until os.clock() >= stop
+						repeat
+						until os.clock() >= stop
 					end
 					pcall(fireBackup)
 				end
@@ -8310,17 +8795,31 @@ run(function()
 				if okSync and syncDue ~= nil then
 					if syncDue then
 						local gap = hs.plan - workspace:GetServerTimeNow()
-						if gap > 0 and gap < 0.006 then
+						if gap > 0 and gap < 0.0095 then
 							local stop = os.clock() + gap
-							repeat until os.clock() >= stop
+							repeat
+							until os.clock() >= stop
 						end
 						pcall(attemptFire)
 					end
 				else
 					hs.on = false
-					if (nowSrv - kaLastSrv) >= target and (fury or kaPeriod > 0.16 or nowSrv - kaPrevSend >= kaPeriod * 2) then
+					local due
+					if fury then
+						due = furyLoop.ready(nowSrv)
+					else
+						due = (nowSrv - kaLastSrv) >= target and (kaPeriod > 0.16 or nowSrv - kaPrevSend >= kaPeriod * 2)
+					end
+					if due then
 						pcall(attemptFire)
 					end
+				end
+			end
+			while Killaura and Killaura.Enabled do
+				local ok, err = pcall(step)
+				if not ok then
+					warn('[aerov4] Killaura error: ' .. tostring(err))
+					task.wait()
 				end
 			end
 		end)
@@ -8348,7 +8847,9 @@ run(function()
 						originalMobileVisible = lplr.PlayerGui.MobileUI['2'].Visible
 					end)
 				end
-				if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
+				if not (LegitAura and LegitAura.Enabled) then
+					resetSwordCooldown()
+				end
 				lastTargetTime = 0
 				gatherCache = nil
 				startKillauraFireLoop()
@@ -8362,7 +8863,7 @@ run(function()
 				setSwingBuffer(not (LegitAura and LegitAura.Enabled))
 				store.kaSwingOnly = LegitAura and LegitAura.Enabled or false
 				local cachedSwordType
-				repeat
+				local function step()
 					if AttackCheck and AttackCheck.Enabled then
 						local stunTime = lplr.Character and lplr.Character:GetAttribute('StunnedUntilTime')
 						if (stunTime and stunTime > workspace:GetServerTimeNow()) or kitBlocked() then
@@ -8370,7 +8871,7 @@ run(function()
 							store.KillauraTarget = nil
 							_graceUntil = 0
 							task.wait(0.3)
-							continue
+							return
 						end
 					end
 					local blade, info = getAttackData()
@@ -8380,24 +8881,28 @@ run(function()
 							store.KillauraTarget = nil
 						end
 						task.wait(0.05)
-						continue
+						return
 					end
 					local marked = {}
 					if entitylib.isAlive then
 						local swordName = blade.tool.Name
 						if swordName ~= cachedSwordType then
 							cachedSwordType = swordName
-							if not (LegitAura and LegitAura.Enabled) then resetSwordCooldown() end
+							if not (LegitAura and LegitAura.Enabled) then
+								resetSwordCooldown()
+							end
 							AnimDelay = 0
 						end
 						local swingPlrs, attackPlrs = gatherTargets()
+						local swingIn = preferAngle(swingPlrs)
+						local attackIn = preferAngle(attackPlrs)
 						local hasTargets = false
 						local chosen = nil
-						for _, v in preferAngle(swingPlrs) do
+						for _, v in swingIn do
 							hasTargets = true
 							table.insert(marked, v)
 						end
-						for _, v in preferAngle(attackPlrs) do
+						for _, v in attackIn do
 							hasTargets = true
 							chosen = chosen or v
 							if not table.find(marked, v) then
@@ -8412,7 +8917,9 @@ run(function()
 						end
 						if hasTargets then
 							if chosen then
-								if not Attacking then setAttacking(true) end
+								if not Attacking then
+									setAttacking(true)
+								end
 								store.KillauraTarget = chosen
 								store.kaTargetAt = tick()
 								targetinfo.Targets[chosen] = tick() + 1
@@ -8433,6 +8940,13 @@ run(function()
 						myRoot.CFrame = CFrame.lookAt(myRoot.Position, Vector3.new(look.X, myRoot.Position.Y + 0.001, look.Z))
 					end
 					runService.Heartbeat:Wait()
+				end
+				repeat
+					local ok, err = pcall(step)
+					if not ok then
+						warn('[aerov4] Killaura error: ' .. tostring(err))
+						task.wait(0.2)
+					end
 				until not Killaura.Enabled or fast.gen ~= myGen
 			else
 				stopKillauraFireLoop()
@@ -8449,14 +8963,14 @@ run(function()
 				setAttacking(false)
 			end
 		end,
-		Tooltip = 'hits ppl around u without aimin at em'
+		Tooltip = 'hits ppl around u without aimin at em',
 	})
 	Targets = Killaura:CreateTargets({
 		Players = true,
 		NPCs = true,
-		Walls = true
+		Walls = true,
 	})
-	local modes = {'Cursor', 'Damage', 'Distance'}
+	local modes = { 'Cursor', 'Damage', 'Distance' }
 	for name in sortmethods do
 		if not table.find(modes, name) then
 			table.insert(modes, name)
@@ -8469,7 +8983,7 @@ run(function()
 		Default = 24,
 		Suffix = function(val)
 			return val == 1 and 'stud' or 'studs'
-		end
+		end,
 	})
 	Killaura.ExtraText = function()
 		local range = AttackRange and AttackRange.Value or 0
@@ -8484,34 +8998,32 @@ run(function()
 	AttackRange = Killaura:CreateSlider({
 		Name = 'attack range',
 		Min = 1,
-		Max = 22,
-		Default = 14,
+		Max = 19,
+		Default = 17.5,
 		Function = function()
-			pcall(function() vape:UpdateTextGUI() end)
+			pcall(function()
+				vape:UpdateTextGUI()
+			end)
 		end,
 		Suffix = function(val)
 			return val == 1 and 'stud' or 'studs'
-		end
+		end,
 	})
 	AngleSlider = Killaura:CreateSlider({
 		Name = 'max angle',
 		Min = 1,
 		Max = 360,
 		Default = 125,
-		Tooltip = 'only hits ppl inside this angle, 360 hits everyone around u'
+		Tooltip = 'only hits ppl inside this angle, 360 hits everyone around u',
 	})
 	Sort = Killaura:CreateDropdown({
 		Name = 'target mode',
-		List = modes
+		List = modes,
 	})
 	TargetFirst = Killaura:CreateDropdown({
 		Name = 'target first',
-		List = {'sort method', 'players first', 'npcs first'},
-		Tooltip = 'players first hits players before npcs even if a guard is closer\nnpcs first does the opposite\nsort method just uses target mode'
-	})
-	HitTiming = Killaura:CreateDropdown({
-		Name = 'hit timing',
-		List = {'49.55', '50'}
+		List = { 'sort method', 'players first', 'npcs first' },
+		Tooltip = 'players first hits players before npcs even if a guard is closer\nnpcs first does the opposite\nsort method just uses target mode',
 	})
 	CustomHitReg = Killaura:CreateToggle({
 		Name = 'custom hitreg',
@@ -8520,7 +9032,7 @@ run(function()
 			if CustomHits then
 				CustomHits.Object.Visible = callback
 			end
-		end
+		end,
 	})
 	CustomHits = Killaura:CreateSlider({
 		Name = 'hits per 10s',
@@ -8528,24 +9040,24 @@ run(function()
 		Max = 36,
 		Default = 36,
 		Darker = true,
-		Visible = false
+		Visible = false,
 	})
 	MouseOnly = Killaura:CreateToggle({
 		Name = 'need mouse down',
-		Tooltip = 'only hits while u holdin click'
+		Tooltip = 'only hits while u holdin click',
 	})
 	Swing = Killaura:CreateToggle({
 		Name = 'no swing',
-		Tooltip = 'hides ur sword swing'
+		Tooltip = 'hides ur sword swing',
 	})
 	GUI = Killaura:CreateToggle({
 		Name = 'gui check',
 		Default = true,
-		Tooltip = 'wont hit while a menu is open'
+		Tooltip = 'wont hit while a menu is open',
 	})
 	FaceTarget = Killaura:CreateToggle({
 		Name = 'face target',
-		Tooltip = 'turns ur body to who ur hittin'
+		Tooltip = 'turns ur body to who ur hittin',
 	})
 	Limit = Killaura:CreateToggle({
 		Name = 'limit to items',
@@ -8557,7 +9069,7 @@ run(function()
 				end)
 			end
 		end,
-		Tooltip = 'only hits when ur holdin ur sword'
+		Tooltip = 'only hits when ur holdin ur sword',
 	})
 	LegitAura = Killaura:CreateToggle({
 		Name = 'swing only',
@@ -8567,8 +9079,10 @@ run(function()
 			kaLastSwing = bedwars.SwordController and bedwars.SwordController.lastSwing or 0
 			kaLastAutoSwing = store.kaAutoSwingSerial or 0
 			store.kaSwingOnly = Killaura.Enabled and enabled or false
-			if Killaura.Enabled then setSwingBuffer(not enabled) end
-		end
+			if Killaura.Enabled then
+				setSwingBuffer(not enabled)
+			end
+		end,
 	})
 	ContinueSwinging = Killaura:CreateToggle({
 		Name = 'continue swinging',
@@ -8578,7 +9092,7 @@ run(function()
 			if ContinueSwingTime then
 				ContinueSwingTime.Object.Visible = callback
 			end
-		end
+		end,
 	})
 	ContinueSwingTime = Killaura:CreateSlider({
 		Name = 'swing duration',
@@ -8587,12 +9101,12 @@ run(function()
 		Default = 1,
 		Suffix = 's',
 		Darker = true,
-		Visible = true
+		Visible = true,
 	})
 	local abilityWatch = {
-		{name = 'rebellion_shield', key = 'silasAbilityTime'},
-		{name = 'BLOCK_STOMP', key = 'terraStompTime'},
-		{name = 'BLOCK_KICK', key = 'terraKickTime'}
+		{ name = 'rebellion_shield', key = 'silasAbilityTime' },
+		{ name = 'BLOCK_STOMP', key = 'terraStompTime' },
+		{ name = 'BLOCK_KICK', key = 'terraKickTime' },
 	}
 	task.spawn(function()
 		while vape.Loaded do
@@ -8620,11 +9134,11 @@ run(function()
 	AttackCheck = Killaura:CreateToggle({
 		Name = 'attack check',
 		Tooltip = 'stops ka when ur kit shouldnt be attacking',
-		Default = true
+		Default = true,
 	})
 	ChatCheck = Killaura:CreateToggle({
 		Name = 'chat check',
-		Tooltip = 'wont hit while ur typin in chat'
+		Tooltip = 'wont hit while ur typin in chat',
 	})
 	local fastOptions = {}
 	local function showFast()
@@ -8639,13 +9153,15 @@ run(function()
 		Tooltip = 'shoots ur projectiles at who ur hittin',
 		Function = function()
 			fast.listAt = 0
-			if #fastOptions > 0 then showFast() end
-		end
+			if #fastOptions > 0 then
+				showFast()
+			end
+		end,
 	})
 	LegitSwitch = Killaura:CreateToggle({
 		Name = 'legit switch',
 		Darker = true,
-		Visible = false
+		Visible = false,
 	})
 	Arrows = Killaura:CreateToggle({
 		Name = 'arrows',
@@ -8653,21 +9169,27 @@ run(function()
 		Darker = true,
 		Visible = false,
 		Tooltip = 'bows and crossbows, uses the strongest one ready',
-		Function = function() fast.listAt = 0 end
+		Function = function()
+			fast.listAt = 0
+		end,
 	})
 	Gloops = Killaura:CreateToggle({
 		Name = 'gloops',
 		Darker = true,
 		Visible = false,
 		Tooltip = 'throws gloop first till they are glooped, ur gloop or a teammates, then leaves them alone',
-		Function = function() fast.listAt = 0 end
+		Function = function()
+			fast.listAt = 0
+		end,
 	})
 	Fireballs = Killaura:CreateToggle({
 		Name = 'fireballs',
 		Darker = true,
 		Visible = false,
 		Tooltip = 'throws a fireball last in the trip, goes again when the game cooldown is done',
-		Function = function() fast.listAt = 0 end
+		Function = function()
+			fast.listAt = 0
+		end,
 	})
 	AutoCharge = Killaura:CreateToggle({
 		Name = 'auto charge',
@@ -8676,8 +9198,10 @@ run(function()
 		Visible = false,
 		Tooltip = 'charges the shot like a real draw',
 		Function = function()
-			if #fastOptions > 0 then showFast() end
-		end
+			if #fastOptions > 0 then
+				showFast()
+			end
+		end,
 	})
 	ChargeRate = Killaura:CreateSlider({
 		Name = 'charge rate',
@@ -8686,9 +9210,9 @@ run(function()
 		Max = 100,
 		Default = 100,
 		Darker = true,
-		Visible = false
+		Visible = false,
 	})
-	fastOptions = {LegitSwitch, Arrows, Gloops, Fireballs, AutoCharge}
+	fastOptions = { LegitSwitch, Arrows, Gloops, Fireballs, AutoCharge }
 	task.defer(showFast)
 end)
 
